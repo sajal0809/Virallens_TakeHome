@@ -2,6 +2,15 @@ import OpenAI from 'openai';
 import { config } from './config.js';
 import type { SourceChunk } from './citations.js';
 
+import * as fake from './llm-fake.js';
+
+/**
+ * FAKE_LLM=1 swaps OpenAI for a deterministic local stand-in so the full app can be
+ * exercised end to end without an API key (used for local UI testing). Refused in production.
+ */
+const useFake = process.env.FAKE_LLM === '1';
+if (useFake && config.isProduction) throw new Error('FAKE_LLM must never be enabled in production');
+
 let client: OpenAI | undefined;
 function openai(): OpenAI {
   client ??= new OpenAI({ apiKey: config.openaiApiKey, maxRetries: 3, timeout: 90_000 });
@@ -15,6 +24,7 @@ function openai(): OpenAI {
 const EMBED_BATCH = 96;
 
 export async function embed(texts: string[]): Promise<number[][]> {
+  if (useFake) return texts.map(fake.embedding);
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += EMBED_BATCH) {
     const batch = texts.slice(i, i + EMBED_BATCH).map((t) => t.slice(0, 24_000));
@@ -100,6 +110,7 @@ export async function answerQuestion(
   sources: SourceChunk[],
   history: { role: 'user' | 'assistant'; content: string }[],
 ): Promise<ModelAnswer> {
+  if (useFake) return fake.answer(question, sources);
   const res = await openai().chat.completions.create({
     model: config.chatModel,
     messages: [
@@ -129,7 +140,7 @@ export async function standaloneQuery(
   question: string,
   history: { role: 'user' | 'assistant'; content: string }[],
 ): Promise<string> {
-  if (history.length === 0) return question;
+  if (history.length === 0 || useFake) return question;
   const res = await openai().chat.completions.create({
     model: config.chatModel,
     messages: [
@@ -169,6 +180,7 @@ const BRIEF_SCHEMA = {
 } as const;
 
 export async function briefDocument(title: string, excerpt: string): Promise<DocumentBrief> {
+  if (useFake) return fake.brief(excerpt);
   const res = await openai().chat.completions.create({
     model: config.chatModel,
     messages: [
