@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkCitations, quoteAppearsIn, type SourceChunk } from '../src/citations.js';
+import { checkCitations, pageOfQuote, quoteAppearsIn, type SourceChunk } from '../src/citations.js';
 
 const source = (label: string, content: string): SourceChunk => ({
   label,
@@ -10,6 +10,7 @@ const source = (label: string, content: string): SourceChunk => ({
   pageStart: 3,
   pageEnd: 3,
   section: null,
+  linePages: content.split('\n').map(() => 3),
   content,
 });
 
@@ -36,6 +37,19 @@ describe('quoteAppearsIn', () => {
 
   it('rejects trivially short quotes', () => {
     expect(quoteAppearsIn('the', content)).toBe(false);
+  });
+});
+
+describe('pageOfQuote', () => {
+  it('returns the page the quote is on, not the first page of the chunk', () => {
+    const src = {
+      ...source('S1', 'Intro on page one.\nRevenue table | 41.2\nRisks: the Rotterdam lease expires on\n31 March 2027.'),
+      pageStart: 1,
+      linePages: [1, 2, 3, 3],
+    };
+    expect(pageOfQuote('Rotterdam lease expires on 31 March 2027', src)).toBe(3);
+    expect(pageOfQuote('Revenue table 41.2', src)).toBe(2);
+    expect(pageOfQuote('Intro on page one', src)).toBe(1);
   });
 });
 

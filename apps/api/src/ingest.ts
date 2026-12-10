@@ -101,12 +101,12 @@ async function insertChunks(
     const values = slice.map((c, j) => {
       const v = vectors[i + j];
       if (!v) throw new Error('embedding count mismatch');
-      params.push(documentId, userId, c.index, c.pageStart, c.pageEnd, c.section, c.content, toVector(v));
-      const b = j * 8;
-      return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}::vector)`;
+      params.push(documentId, userId, c.index, c.pageStart, c.pageEnd, c.section, c.content, toVector(v), c.linePages);
+      const b = j * 9;
+      return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}::vector, $${b + 9}::int[])`;
     });
     await db.query(
-      `insert into chunks (document_id, user_id, chunk_index, page_start, page_end, section, content, embedding)
+      `insert into chunks (document_id, user_id, chunk_index, page_start, page_end, section, content, embedding, line_pages)
        values ${values.join(', ')}`,
       params,
     );

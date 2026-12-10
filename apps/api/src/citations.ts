@@ -8,6 +8,8 @@ export interface SourceChunk {
   pageStart: number | null;
   pageEnd: number | null;
   section: string | null;
+  /** Page of each line of content; see Chunk.linePages. */
+  linePages: (number | null)[];
   content: string;
 }
 
@@ -70,6 +72,26 @@ export function quoteAppearsIn(quote: string, content: string): boolean {
 }
 
 /**
+ * The page a verified quote actually sits on. A chunk can span pages, so we find
+ * the first line where the quote starts rather than using the chunk's first page.
+ */
+export function pageOfQuote(quote: string, source: SourceChunk): number | null {
+  const lines = source.content.split('\n').map(normalize);
+  const firstPart = normalize(quote.split(/\.\.\.|…/)[0] ?? '').replace(/^["']|["']$/g, '');
+  const probe = firstPart.slice(0, 60);
+  const head = probe.slice(0, 20);
+  if (!head) return source.pageStart;
+  for (let i = 0; i < lines.length; i++) {
+    // The quote starts on line i if that line contains its opening words and the
+    // text from line i onward (quotes can wrap) contains the opening of the quote.
+    if (lines[i]!.includes(head) && lines.slice(i, i + 4).join(' ').includes(probe)) {
+      return source.linePages[i] ?? source.pageStart;
+    }
+  }
+  return source.pageStart;
+}
+
+/**
  * Keep only citations whose quote is really in the cited chunk, renumber them in
  * order of first appearance, and rewrite [S#] markers in the answer to [n].
  * Markers pointing at unverified or unknown sources are removed.
@@ -111,7 +133,7 @@ export function checkCitations(
           documentId: hit.source.documentId,
           title: hit.source.title,
           version: hit.source.version,
-          page: hit.source.pageStart,
+          page: pageOfQuote(hit.quote, hit.source),
           section: hit.source.section,
           quote: hit.quote,
         });

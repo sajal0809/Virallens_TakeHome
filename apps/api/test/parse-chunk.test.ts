@@ -95,7 +95,7 @@ describe('chunkDocument', () => {
       warnings: [],
     });
     expect(chunks).toHaveLength(1);
-    expect(chunks[0]).toMatchObject({ pageStart: 1, pageEnd: 2, section: 'Termination' });
+    expect(chunks[0]).toMatchObject({ pageStart: 1, pageEnd: 2, section: 'Termination', linePages: [1, 1, 2] });
   });
 
   it('splits very long lines on sentence boundaries', () => {

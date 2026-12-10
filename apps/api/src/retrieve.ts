@@ -9,6 +9,7 @@ interface Row {
   page_start: number | null;
   page_end: number | null;
   section: string | null;
+  line_pages: (number | null)[];
   content: string;
   similarity: number;
   score: number;
@@ -72,7 +73,7 @@ export async function retrieve(
              coalesce(1.0 / (60 + vec.rnk), 0) + coalesce(1.0 / (60 + kw.rnk), 0) as score
         from vec full outer join kw on kw.id = vec.id
     )
-    select c.id, c.document_id, d.title, d.version, c.page_start, c.page_end, c.section, c.content,
+    select c.id, c.document_id, d.title, d.version, c.page_start, c.page_end, c.section, c.line_pages, c.content,
            1 - (c.embedding <=> $2::vector) as similarity, f.score
       from fused f
       join chunks c on c.id = f.id
@@ -94,6 +95,7 @@ export async function retrieve(
       pageStart: r.page_start,
       pageEnd: r.page_end,
       section: r.section,
+      linePages: r.line_pages ?? [],
       content: r.content,
     })),
   };

@@ -72,6 +72,7 @@ create table chunks (
   page_start   int,
   page_end     int,
   section      text,
+  line_pages   int[] not null default '{}',
   content      text not null,
   embedding    vector(1536) not null,
   fts          tsvector generated always as (to_tsvector('english', content)) stored

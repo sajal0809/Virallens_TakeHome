@@ -5,6 +5,8 @@ export interface Chunk {
   content: string;
   pageStart: number | null;
   pageEnd: number | null;
+  /** Page of each line in `content` (split on \n), so citations can point at the exact page. */
+  linePages: (number | null)[];
   /** Nearest preceding heading, if the format has them. */
   section: string | null;
 }
@@ -32,7 +34,7 @@ export function chunkDocument(doc: ParsedDocument, options: Partial<ChunkOptions
   const opts = { ...DEFAULTS, ...options };
   const chunks: Chunk[] = [];
 
-  let lines: string[] = [];
+  let lines: { text: string; page: number | null }[] = [];
   let size = 0;
   let pageStart: number | null = null;
   let pageEnd: number | null = null;
@@ -40,14 +42,21 @@ export function chunkDocument(doc: ParsedDocument, options: Partial<ChunkOptions
   let chunkSection: string | null = null;
 
   const flush = (carryOverlap: boolean) => {
-    const content = lines.join('\n').trim();
-    if (content) {
-      chunks.push({ index: chunks.length, content, pageStart, pageEnd, section: chunkSection });
+    const kept = lines.filter((l) => l.text.trim().length > 0);
+    if (kept.length) {
+      chunks.push({
+        index: chunks.length,
+        content: kept.map((l) => l.text).join('\n'),
+        pageStart,
+        pageEnd,
+        linePages: kept.map((l) => l.page),
+        section: chunkSection,
+      });
     }
     const overlap = carryOverlap ? takeOverlap(lines, opts.overlapChars) : [];
     lines = overlap;
-    size = overlap.reduce((n, l) => n + l.length + 1, 0);
-    pageStart = overlap.length ? pageEnd : null;
+    size = overlap.reduce((n, l) => n + l.text.length + 1, 0);
+    pageStart = overlap[0]?.page ?? null;
     chunkSection = section;
   };
 
@@ -55,7 +64,7 @@ export function chunkDocument(doc: ParsedDocument, options: Partial<ChunkOptions
     if (lines.length === 0) chunkSection = section;
     if (pageStart === null) pageStart = page;
     pageEnd = page ?? pageEnd;
-    lines.push(line);
+    lines.push({ text: line, page });
     size += line.length + 1;
   };
 
@@ -94,15 +103,15 @@ export function chunkDocument(doc: ParsedDocument, options: Partial<ChunkOptions
   return chunks;
 }
 
-function takeOverlap(lines: string[], budget: number): string[] {
-  const out: string[] = [];
+function takeOverlap<T extends { text: string }>(lines: T[], budget: number): T[] {
+  const out: T[] = [];
   let used = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i] ?? '';
-    if (line.includes(' | ')) break; // never carry table rows
-    if (used + line.length > budget) break;
+    const line = lines[i];
+    if (!line || line.text.includes(' | ')) break; // never carry table rows
+    if (used + line.text.length > budget) break;
     out.unshift(line);
-    used += line.length;
+    used += line.text.length;
   }
   return out;
 }

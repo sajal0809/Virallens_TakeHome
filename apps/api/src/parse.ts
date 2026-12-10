@@ -50,11 +50,20 @@ export interface PositionedText {
 
 /**
  * Rebuild reading-order lines from positioned PDF text items.
- * Items on the same baseline become one line; a horizontal gap wider than ~1.5
- * characters is treated as a column break and rendered as " | ", which keeps
+ * Items on the same baseline become one line; a horizontal gap wider than ~0.8em is treated as a column break and rendered as " | ", which keeps
  * table rows intact for both retrieval and the model.
  */
+export interface Line {
+  text: string;
+  /** Largest font size on the line; used to detect headings. */
+  size: number;
+}
+
 export function buildLines(items: PositionedText[]): string[] {
+  return buildLineObjects(items).map((l) => l.text);
+}
+
+export function buildLineObjects(items: PositionedText[]): Line[] {
   const usable = items.filter((i) => i.str.trim().length > 0);
   if (usable.length === 0) return [];
 
@@ -74,25 +83,32 @@ export function buildLines(items: PositionedText[]): string[] {
       row.sort((a, b) => a.x - b.x);
       let line = '';
       let prevEnd: number | null = null;
+      let maxSize = 0;
       for (const item of row) {
         const size = item.size || 10;
         if (prevEnd !== null) {
           const gap = item.x - prevEnd;
-          if (gap > size * 1.5) line += ' | ';
+          // Word gaps are ~0.25em; table cell gaps are padding on both sides (>~0.8em).
+          if (gap > size * 0.8) line += ' | ';
           else if (gap > size * 0.12 && !line.endsWith(' ') && !item.str.startsWith(' ')) line += ' ';
         }
         line += item.str;
         prevEnd = item.x + item.width;
+        maxSize = Math.max(maxSize, item.size || 0);
       }
-      return line.replace(/\s+/g, ' ').trim();
+      return { text: line.replace(/\s+/g, ' ').trim(), size: maxSize };
     })
-    .filter((line) => line.length > 0);
+    .filter((line) => line.text.length > 0);
 }
 
 /** Group lines into blocks; consecutive lines with 2+ column breaks form a table. */
-export function linesToBlocks(lines: string[]): Block[] {
+export function linesToBlocks(lines: string[], isHeading: (i: number) => boolean = () => false): Block[] {
   const blocks: Block[] = [];
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
+    if (isHeading(i)) {
+      blocks.push({ kind: 'heading', lines: [line] });
+      continue;
+    }
     const kind: Block['kind'] = (line.match(/ \| /g)?.length ?? 0) >= 1 ? 'table' : 'text';
     const last = blocks[blocks.length - 1];
     if (last && last.kind === kind) last.lines.push(line);
@@ -108,7 +124,7 @@ function mergeAdjacent(blocks: Block[]): Block[] {
   const out: Block[] = [];
   for (const b of blocks) {
     const last = out[out.length - 1];
-    if (last && last.kind === b.kind) last.lines.push(...b.lines);
+    if (last && last.kind === b.kind && b.kind !== 'heading') last.lines.push(...b.lines);
     else out.push({ ...b, lines: [...b.lines] });
   }
   return out;
@@ -118,15 +134,30 @@ function mergeAdjacent(blocks: Block[]): Block[] {
  * Remove running headers/footers: lines that repeat (ignoring digits) on more
  * than half of the pages, e.g. "Acme Corp — Confidential — Page 3 of 40".
  */
-export function stripRepeatedLines(pages: string[][]): string[][] {
+export function stripRepeatedLines<T extends string | Line>(pages: T[][]): T[][] {
   if (pages.length < 3) return pages;
-  const key = (l: string) => l.replace(/\d+/g, '#').toLowerCase();
+  const text = (l: T) => (typeof l === 'string' ? l : l.text);
+  const key = (l: T) => text(l).replace(/\d+/g, '#').toLowerCase();
   const counts = new Map<string, number>();
   for (const lines of pages) {
     for (const k of new Set(lines.map(key))) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   const threshold = pages.length * 0.5;
-  return pages.map((lines) => lines.filter((l) => (counts.get(key(l)) ?? 0) <= threshold || l.length > 120));
+  return pages.map((lines) =>
+    lines.filter((l) => (counts.get(key(l)) ?? 0) <= threshold || text(l).length > 120),
+  );
+}
+
+/** Headings: noticeably larger than the document's typical body size, short, not table rows. */
+export function headingDetector(pages: Line[][]): (line: Line) => boolean {
+  const sizes = pages.flat().map((l) => Math.round(l.size * 2) / 2).sort((a, b) => a - b);
+  const body = sizes[Math.floor(sizes.length / 2)] ?? 0;
+  return (line) =>
+    body > 0 &&
+    line.size >= body * 1.18 &&
+    line.text.length <= 120 &&
+    !line.text.includes(' | ') &&
+    /[a-z]/i.test(line.text);
 }
 
 async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
@@ -139,7 +170,7 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
     throw new UnreadableDocumentError('This file could not be read as a PDF.');
   }
 
-  const pageLines: string[][] = [];
+  const pageLines: Line[][] = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
     const content = await page.getTextContent();
@@ -156,12 +187,14 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
         size: Math.abs(t[3] ?? 0) || raw.height || 10,
       });
     }
-    pageLines.push(buildLines(items));
+    pageLines.push(buildLineObjects(items));
     page.cleanup();
   }
 
   const warnings: string[] = [];
-  const emptyPages = pageLines.flatMap((lines, i) => (lines.join('').length < 20 ? [i + 1] : []));
+  const emptyPages = pageLines.flatMap((lines, i) =>
+    lines.map((l) => l.text).join('').length < 20 ? [i + 1] : [],
+  );
   if (emptyPages.length === pageLines.length) {
     // Fall back to pdf.js plain extraction once before giving up.
     const { text } = await extractText(pdf, { mergePages: true });
@@ -179,8 +212,15 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
   }
 
   const cleaned = stripRepeatedLines(pageLines);
+  const isHeading = headingDetector(cleaned);
   return {
-    pages: cleaned.map((lines, i) => ({ page: i + 1, blocks: linesToBlocks(lines) })),
+    pages: cleaned.map((lines, i) => ({
+      page: i + 1,
+      blocks: linesToBlocks(
+        lines.map((l) => l.text),
+        (j) => isHeading(lines[j]!),
+      ),
+    })),
     pageCount: pdf.numPages,
     warnings,
   };
