@@ -1,0 +1,103 @@
+import os
+"""End-to-end test: two users, uploads, versioning, deletion, isolation.
+Run the API and web app first, then: pip install playwright && playwright install chromium && python3 e2e/run.py
+With FAKE_LLM=1 the answers are keyword-based; with a real OpenAI key some checks depend on model wording."""
+import json, re, sys, time
+from playwright.sync_api import sync_playwright, expect
+
+S = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'samples') + '/'
+BASE = os.environ.get('BASE_URL', 'http://localhost:3000')
+shots = os.environ.get('SHOTS_DIR', '/tmp/')
+results = []
+def check(name, cond, detail=''):
+    results.append((name, bool(cond), detail)); print(('PASS ' if cond else 'FAIL ') + name, detail)
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    ctx = b.new_context(viewport={'width': 1360, 'height': 860})
+    page = ctx.new_page()
+    page.goto(BASE + '/')
+    page.wait_for_url('**/login')
+    email = f'alice{int(time.time())}@example.com'
+    page.fill('input[type=email]', email); page.fill('input[type=password]', 'correct horse 1')
+    page.click('button:has-text("Create account")')
+    page.wait_for_selector('text=Start by uploading a document')
+    page.screenshot(path=shots+'01-empty.png')
+
+    # Upload three documents
+    page.set_input_files('input[type=file][multiple]', [S+'northwind-annual-report-fy2025.pdf', S+'travel-policy-v1.pdf', S+'acme-freight-msa.docx', S+'vendor-note-untrusted.md'])
+    page.wait_for_function("document.querySelectorAll('aside li span.rounded.border').length >= 4 && [...document.querySelectorAll('aside li span.rounded.border')].every(e => e.textContent==='Ready')", timeout=60000)
+    page.screenshot(path=shots+'02-uploaded.png')
+    check('four documents ready', True)
+
+    def ask(q):
+        n = page.locator('main .prose-answer').count()
+        page.fill('textarea', q); page.keyboard.press('Enter')
+        page.wait_for_function(f"document.querySelectorAll('main .prose-answer').length > {n}", timeout=60000)
+        last = page.locator('main .space-y-3').last
+        return last.inner_text()
+
+    a = ask('What was the operating margin in Q3?')
+    check('answer has a verified source with a page', 'SOURCES' in a and 'page 1' in a, a.replace('\n',' | ')[:300])
+    page.screenshot(path=shots+'03-answer.png')
+
+    a = ask('What is the hotel limit per night?')
+    check('v1 hotel limit is 150', 'EUR 150' in a, a.replace('\n',' | ')[:200])
+
+    a = ask('Who won the 2018 football world cup?')
+    check('out-of-scope question is refused', 'Not found' in a or 'do not mention' in a, a.replace('\n',' | ')[:200])
+
+    # Upload new version of travel policy
+    row = page.locator('aside li', has_text='travel policy v1').first
+    row.locator('button').first.click()
+    with page.expect_file_chooser() as fc:
+        row.locator('button:has-text("Upload new version")').click()
+    fc.value.set_files(S+'travel-policy-v2.pdf')
+    page.wait_for_selector('aside li:has-text("v2 ·")', timeout=60000)
+    page.wait_for_function("![...document.querySelectorAll('aside li')].some(e => e.textContent.includes('processing'))", timeout=60000)
+    time.sleep(1)
+    a = ask('What is the hotel limit per night?')
+    check('after replacing, answer comes from v2 only', 'EUR 180' in a and 'EUR 150' not in a and 'v2' in a, a.replace('\n',' | ')[:200])
+    check('older answer marked outdated', page.locator('text=has been replaced by v2').count() > 0)
+    page.screenshot(path=shots+'04-new-version.png')
+
+    # Injection warning visible
+    page.locator('aside li', has_text='vendor note untrusted').first.locator('button').first.click()
+    check('prompt-injection warning shown', page.locator('text=tries to instruct an AI assistant').count() > 0)
+    page.screenshot(path=shots+'05-warning.png')
+
+    # Capture a document id for the cross-user test
+    doc_href = page.locator('main a:has-text("Open page")').first.get_attribute('href')
+    doc_path = doc_href.split('#')[0]
+
+    # Delete the annual report -> its answer is redacted
+    rep = page.locator('aside li', has_text='northwind annual report').first
+    rep.locator('button').first.click()
+    rep.locator('button:has-text("Delete")').first.click()
+    rep.locator('button:has-text("Delete permanently")').click()
+    page.wait_for_function("![...document.querySelectorAll('aside li')].some(e => e.textContent.toLowerCase().includes('northwind annual report'))", timeout=20000)
+    page.wait_for_selector('text=a document it cited was deleted', timeout=10000)
+    check('deleted document: citing answer redacted', True)
+    page.screenshot(path=shots+'06-deleted.png')
+    a = ask('What was the operating margin in Q3?')
+    check('deleted content no longer answerable', '9.4%' not in a, a.replace('\n',' | ')[:200])
+
+    # Second user sees nothing and can't fetch first user's file
+    ctx2 = b.new_context(viewport={'width': 1360, 'height': 860}); p2 = ctx2.new_page()
+    p2.goto(BASE + '/login')
+    p2.fill('input[type=email]', 'bob'+email); p2.fill('input[type=password]', 'another pass 2')
+    p2.click('button:has-text("Create account")'); p2.wait_for_selector('text=Start by uploading a document')
+    r = p2.request.get(BASE + doc_path)
+    check("other user's file returns 404", r.status == 404, str(r.status))
+    r = p2.request.get(BASE + '/api/documents')
+    check("other user's document list is empty", r.json()['documents'] == [], r.text()[:100])
+    r = p2.request.post(BASE + '/api/documents', data=json.dumps({'pathname': 'users/someone-else/x.pdf','title':'x','fileName':'x.pdf','mimeType':'application/pdf','sizeBytes':10}), headers={'Content-Type':'application/json'})
+    check('cannot register a file outside own folder', r.status == 403, str(r.status))
+    r = p2.request.post(BASE + '/api/chat', data='question=hi', headers={'Content-Type':'application/x-www-form-urlencoded'})
+    check('form-encoded (CSRF-style) POST rejected', r.status == 415, str(r.status))
+    anon = p.request.new_context()
+    r = anon.get(BASE + '/api/documents')
+    check('anonymous request rejected', r.status == 401, str(r.status))
+    b.close()
+
+print('\n%d/%d passed' % (sum(1 for r in results if r[1]), len(results)))
