@@ -1,0 +1,184 @@
+# DocChat: chat with your documents
+
+Sign up, upload contracts, policies, manuals or reports (PDF, Word, text, Markdown), and ask
+questions in plain language. Every answer quotes the exact passage and page it came from. If the
+answer isn't in your documents, the app says so instead of guessing.
+
+**Live app:** _add your Vercel URL here_ · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · OpenAI
+
+---
+
+## What it does, mapped to what users told us
+
+| User said | What the app does |
+|---|---|
+| "A wrong answer is worse than no answer, and I need to see where each answer came from." | The model must attach a **verbatim quote** to every source it cites. The server checks each quote against the stored text and **drops any citation it can't find**. If no citation survives, the user sees "No verified answer" and the raw passages, never a confident-sounding guess. Citations show document, version and the **exact page the quote is on**, with a link that opens the original at that page. |
+| "My documents are private. Nobody else should ever see them, or anything taken from them." | Two independent layers: every query filters by user, **and** Postgres Row Level Security is *forced* on every user table, scoped per transaction. A query that forgets its `WHERE` clause still returns nothing from another account (there's a test for exactly that). Files live in a **private** Blob store under a per-user prefix; upload tokens only allow that prefix. No document text is logged. |
+| "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. |
+| "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. Scanned pages without a text layer are flagged instead of silently ignored. |
+| "Half my documents were written by other people. I don't always know what's in them." | Every upload gets a short **"What's in it"** overview and suggested questions. Document text is treated as untrusted data. If a document contains text that tries to instruct an AI ("ignore previous instructions…"), the app flags it, and the answering prompt never follows it. |
+| "When I delete something, I expect it to be gone." | Deleting removes **all versions**, all chunks and embeddings, and the stored files. Chat answers that quoted the document are **redacted** by a database trigger. The file deletion runs *inside* the database transaction, so if storage fails, nothing is deleted and the user can retry, rather than being told "deleted" while a copy remains. |
+
+## How it works
+
+```
+Browser ──▶ Next.js (apps/web) ──/api/* proxy──▶ Express (apps/api) ──▶ Postgres + pgvector (Neon)
+   │                                                   │                 └ RLS forced, app.user_id per txn
+   └──── direct upload (private, per-user token) ──▶ Vercel Blob ◀───────┘
+                                                       └──▶ OpenAI (embeddings, answers)
+```
+
+**Upload → searchable**
+1. The browser uploads straight to private Blob storage with a short-lived token limited to
+   `users/<your-id>/`, allowed file types, and 50 MB. This avoids the 4.5 MB serverless body limit.
+2. `POST /api/documents` registers it, then **parse → chunk → embed → store → promote** in one request:
+   - **Parse** (`parse.ts`): PDF via pdf.js with layout reconstruction (tables, headings by font size,
+     header/footer removal, scanned-page detection); DOCX via mammoth → HTML → headings/paragraphs/table rows;
+     TXT/Markdown including Markdown tables.
+   - **Chunk** (`chunk.ts`): ~1,500-character chunks that respect headings and table rows, with a short prose
+     overlap, recording the page of every line.
+   - **Embed**: `text-embedding-3-small` on the chunk plus its document title, section and page, so a
+     chunk that just says "Q3 | 9.4%" still knows which report it came from.
+   - **Promote**: atomically make this version current and delete the previous versions' chunks.
+   - A short brief (summary, suggested questions, prompt-injection flag) is generated in parallel.
+
+**Question → answer**
+1. Follow-ups are rewritten into standalone queries ("what about the second one?" → a full query).
+2. **Hybrid retrieval** over the user's current documents: exact cosine similarity + Postgres full-text
+   search, merged with Reciprocal Rank Fusion; top 10 chunks.
+3. The model answers with **structured output**: `status` (answered / partial / not_found), the answer with
+   `[S#]` markers, and a quote for each source.
+4. **Verification** (`citations.ts`): each quote must appear in its cited chunk (normalising whitespace,
+   quotes, dashes, table pipes). Unverified citations and their markers are removed; the page is resolved
+   to where the quote actually starts.
+5. Result states shown in the UI: answered · partial (says what's missing) · not found · **no verified
+   answer** (shows passages instead of a guess) · outdated (cited version was replaced) · removed (cited
+   document deleted).
+
+## Run it
+
+### Deployed (Vercel + Neon), about 10 minutes
+Two Vercel projects from this one repo:
+
+1. **API project** — import the repo, set **Root Directory = `apps/api`** (Vercel detects Express).
+   - Storage tab → **Create → Neon** (Postgres). This sets `DATABASE_URL` / `DATABASE_URL_UNPOOLED`.
+   - Storage tab → **Create → Blob** with access **Private**. This sets `BLOB_READ_WRITE_TOKEN`.
+   - Environment variables: `OPENAI_API_KEY`, `JWT_SECRET` (`openssl rand -base64 48`).
+   - Optional: `OPENAI_CHAT_MODEL` (default `gpt-5.4-mini`), `OPENAI_EMBEDDING_MODEL` (default `text-embedding-3-small`).
+2. **Create the tables**: paste `apps/api/db/migrations/001_init.sql` into the Neon SQL editor and run it,
+   or `cd apps/api && npx vercel env pull .env && npm run db:migrate`.
+3. **Web project** — import the same repo again, **Root Directory = `apps/web`**, env var
+   `API_URL=https://<your-api-project>.vercel.app`. Open the web URL.
+
+### Locally
+Needs Node 20+ and Postgres 15+ with pgvector (or a free Neon database).
+```bash
+npm install
+cp apps/api/.env.example apps/api/.env   # fill in DATABASE_URL, JWT_SECRET, OPENAI_API_KEY
+npm run db:migrate
+npm run dev                              # API on :4000, web on http://localhost:3000
+```
+Without `BLOB_READ_WRITE_TOKEN`, uploads are stored on local disk. With `FAKE_LLM=1` (refused in
+production) a deterministic stand-in replaces OpenAI, so the whole flow can be exercised without a key.
+
+### Tests
+```bash
+npm test                                                 # parser, chunker, citation verification
+TEST_DATABASE_URL=postgres://... npm test                # + RLS isolation, versioning, deletion on real Postgres
+python3 e2e/run.py                                       # browser: two users, upload, ask, replace, delete
+```
+The database tests must use a role that is **not a superuser**, because superusers bypass RLS and would hide bugs.
+Sample documents (a 3-page report with tables and running headers, two policy versions, a Word contract,
+and a note containing a prompt injection) are in `samples/`.
+
+## Decisions and trade-offs
+
+- **Verify quotes instead of trusting the model.** Asking for citations isn't enough: models cite
+  confidently and wrongly. Requiring an exact quote makes every citation mechanically checkable. The cost:
+  a correct answer is occasionally downgraded to "no verified answer" when the model paraphrases its
+  quote. That fails safe, which is what users asked for.
+- **Show passages, not a guess, when verification fails.** The user still gets something useful, the
+  most relevant text with page numbers, without the app asserting anything.
+- **Row Level Security as the second lock.** App-level `WHERE user_id = …` is easy to forget in one
+  query. Forced RLS with a per-transaction `app.user_id` makes the database refuse instead. It works with
+  Neon's pooled (PgBouncer) connections because the setting is transaction-local.
+- **Own auth instead of a provider.** Email + password (scrypt), a signed session in an httpOnly,
+  SameSite=Lax cookie, lockout after 5 failures, and the same error for unknown email and wrong password.
+  The web app proxies `/api`, so the cookie is first-party and the API needs no CORS. Mutating requests
+  must be JSON, which blocks form-based CSRF.
+- **Exact vector search, no ANN index.** Searches are always limited to one user's current documents.
+  An exact scan over a few thousand vectors takes milliseconds and never drops results. An HNSW index with
+  a filter can silently return fewer matches. Switch to HNSW (pgvector ≥ 0.8 iterative scans) or per-user
+  partitioning when a single user has hundreds of thousands of chunks.
+- **Hybrid search.** Embeddings are weak on exact tokens (invoice numbers, "clause 14.2", "EUR 180").
+  Full-text search catches those; RRF merges both without tuning weights.
+- **Synchronous ingestion.** Simpler than a queue, and the user sees "ready" the moment it's true. It fits
+  Vercel's 300 s limit for documents up to several hundred pages. A failed or interrupted ingestion is
+  shown with a Retry button; a stale "processing" state turns into "failed" after 10 minutes.
+- **Versions as families.** One logical document, many versions, exactly one current (enforced by a
+  partial unique index). Old versions keep their metadata for history but lose their searchable text.
+- **Redact, don't delete, chat history on document deletion.** The question stays so the conversation
+  still makes sense; the answer text and quotes are removed.
+
+## What I chose not to build (and why)
+
+- **OCR for scanned PDFs.** It needs a separate service and has real cost and accuracy trade-offs. Scanned
+  pages are detected and reported clearly instead of producing silent gaps.
+- **Background job queue.** Not needed at this scale (see synchronous ingestion). It's the first thing to
+  add for 1,000-page files or bulk uploads.
+- **Streaming answers.** Answers are verified *after* generation; streaming unverified text and then
+  retracting citations would undermine trust. With more time: stream, then show verification badges.
+- **Email verification and password reset.** Both need an email provider. The schema and auth flow leave
+  room for them; skipping them keeps sign-up instant for reviewers.
+- **Sharing and teams.** Privacy was the explicit requirement; sharing is a deliberate, separate feature.
+- **Other formats** (XLSX, PPTX, HTML, images). The parser interface makes them additive.
+- **Multi-column PDF layouts.** Two-column academic papers can interleave columns. Contracts, policies and
+  reports, the stated use case, are mostly single-column.
+
+## Biggest risks
+
+1. **Correct-looking but wrong answers that pass verification.** Quote checking proves the *evidence*
+   exists, not that the *conclusion* follows (for example, the right table row with the wrong column, or a
+   clause that's overridden later). Mitigations: quotes are shown next to every claim, "partial" and
+   "not found" are first-class, and the prompt asks for conflicts to be surfaced. Next step: an evaluation
+   set of real questions with expected answers, run on every prompt or model change.
+2. **Parsing quality on real-world PDFs.** Layout heuristics (column gaps, font-size headings) will miss on
+   some files: complex merged-cell tables, multi-column pages, rotated pages. A bad parse leads to bad
+   answers with no visible error. Next step: a per-document "view extracted text" screen, and a layout
+   model for tables.
+3. **Document content goes to OpenAI.** Users were told nothing leaves their account; their text is
+   processed by a third-party API. That must be disclosed, and for sensitive customers it needs a
+   zero-retention agreement or a self-hosted model.
+4. **Prompt injection.** Delimiting, flagging and instructions reduce it, but no prompt fully prevents a
+   crafted document from influencing an answer. Verification limits the damage (it can't invent a quote),
+   but the model could still misrepresent real text.
+5. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
+   per-user quotas and rate limits before a public launch.
+6. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
+   retry, but they can't be processed until ingestion moves to a queue.
+
+## AI setup
+
+- **`CLAUDE.md`** (repo root): the product rules from the user research written as constraints for the
+  agent (privacy layers, version promotion, untrusted content, deletion), plus a "before you say it's done"
+  checklist. It was rewritten midway when the database moved from Supabase to Neon.
+- **Tools:** Claude (agentic, with shell access) for most code; tests and the browser E2E run by the agent itself.
+- **Where the AI was wrong:** see [`docs/AI_LOG.md`](docs/AI_LOG.md) for the full list. The clearest case:
+  the first version of the chunker cited **every quote with the first page of its chunk**, so a fact from
+  page 3 was cited as page 1, which breaks "I need to see where each answer came from." All unit tests
+  passed because they only used single-page inputs. It was caught by running the real parser on a
+  generated 3-page PDF and reading the output, then fixed by tracking the page of every line and resolving
+  each verified quote to its own page. A regression test was added. A second example: every **delete was
+  broken** (a CSRF check rejected bodyless DELETE requests), and only the browser end-to-end test caught it.
+
+## Repo layout
+
+```
+apps/api      Express API: auth, ingestion (parse/chunk/embed), retrieval, chat, citation checks
+  db/migrations   SQL schema, RLS policies, delete-redaction trigger
+  test/           unit + Postgres integration tests
+apps/web      Next.js app: login, document library, chat with sources
+e2e/          Playwright end-to-end script
+samples/      test documents + generator
+docs/AI_LOG.md   running log of AI mistakes and how they were caught
+```
