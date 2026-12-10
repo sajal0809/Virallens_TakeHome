@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import { checkCitations, quoteAppearsIn, type SourceChunk } from '../src/citations.js';
+
+const source = (label: string, content: string): SourceChunk => ({
+  label,
+  chunkId: `chunk-${label}`,
+  documentId: `doc-${label}`,
+  title: `Doc ${label}`,
+  version: 1,
+  pageStart: 3,
+  pageEnd: 3,
+  section: null,
+  content,
+});
+
+describe('quoteAppearsIn', () => {
+  const content = 'The notice period is “ninety (90) days” for either party.\nQ3 | 4.2 | 5.1';
+
+  it('accepts exact quotes regardless of case, whitespace and curly quotes', () => {
+    expect(quoteAppearsIn('the notice period is "ninety (90)   days"', content)).toBe(true);
+  });
+
+  it('treats table pipes as whitespace', () => {
+    expect(quoteAppearsIn('Q3 4.2 5.1', content)).toBe(true);
+  });
+
+  it('rejects paraphrases and invented numbers', () => {
+    expect(quoteAppearsIn('notice period is 60 days', content)).toBe(false);
+    expect(quoteAppearsIn('either party may give ninety days notice', content)).toBe(false);
+  });
+
+  it('supports ellipses but requires order', () => {
+    expect(quoteAppearsIn('The notice period … either party', content)).toBe(true);
+    expect(quoteAppearsIn('either party … The notice period', content)).toBe(false);
+  });
+
+  it('rejects trivially short quotes', () => {
+    expect(quoteAppearsIn('the', content)).toBe(false);
+  });
+});
+
+describe('checkCitations', () => {
+  const sources = [
+    source('S1', 'Payment is due within 30 days of invoice.'),
+    source('S2', 'Late payments accrue interest at 2% per month.'),
+    source('S3', 'Unrelated text.'),
+  ];
+
+  it('keeps verified citations and renumbers in order of appearance', () => {
+    const result = checkCitations(
+      'Interest is 2% per month [S2]. Payment is due in 30 days [S1].',
+      [
+        { source: 'S1', quote: 'Payment is due within 30 days' },
+        { source: 'S2', quote: 'interest at 2% per month' },
+      ],
+      sources,
+    );
+    expect(result.answer).toBe('Interest is 2% per month [1]. Payment is due in 30 days [2].');
+    expect(result.citations.map((c) => c.chunkId)).toEqual(['chunk-S2', 'chunk-S1']);
+    expect(result.droppedCitations).toBe(0);
+  });
+
+  it('drops a citation whose quote is not in the source, and its marker', () => {
+    const result = checkCitations(
+      'Payment is due in 45 days [S1].',
+      [{ source: 'S1', quote: 'Payment is due within 45 days' }],
+      sources,
+    );
+    expect(result.citations).toHaveLength(0);
+    expect(result.answer).toBe('Payment is due in 45 days.');
+    expect(result.droppedCitations).toBe(1);
+  });
+
+  it('ignores citations to sources that were never provided', () => {
+    const result = checkCitations('Something [S9].', [{ source: 'S9', quote: 'Unrelated text.' }], sources);
+    expect(result.citations).toHaveLength(0);
+  });
+
+  it('handles grouped markers like [S1, S2]', () => {
+    const result = checkCitations(
+      'Terms apply [S1, S2].',
+      [
+        { source: 'S1', quote: 'Payment is due within 30 days' },
+        { source: 'S2', quote: 'Late payments accrue interest' },
+      ],
+      sources,
+    );
+    expect(result.answer).toBe('Terms apply [1][2].');
+  });
+});
