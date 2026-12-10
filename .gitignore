@@ -9,3 +9,4 @@ dist
 coverage
 next-env.d.ts
 .uploads
+*.tsbuildinfo
