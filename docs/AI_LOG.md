@@ -27,3 +27,14 @@ Each entry: what it did, how it was caught, what changed.
    many users' chunks could silently get zero vector hits. Fixed by dropping the ANN index
    and doing an exact scan over the caller's own chunks (fast at this scale), with the
    trade-off written up in the README.
+
+5. **Citations pointing at the wrong page.** The first chunker merged short pages into one
+   chunk and every citation used the chunk's *first* page, so a fact from page 3 was cited
+   as page 1. That directly breaks "I need to see where each answer came from." Unit tests
+   passed because they only used single-page inputs. Caught by running the real parser on
+   a generated 3-page PDF and reading the output. Fixed by storing the page of every line
+   and resolving each verified quote to the page where it starts. A regression test was added.
+
+6. **Table cells merging.** The column-gap threshold (1.5em) was tuned by guesswork; on a
+   real PDF table it merged cells ("Hotel per night EUR 180"). Caught the same way, fixed
+   with a 0.8em threshold, and the sample PDFs are now part of the repo for re-checking.
