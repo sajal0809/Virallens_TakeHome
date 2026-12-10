@@ -38,3 +38,10 @@ Each entry: what it did, how it was caught, what changed.
 6. **Table cells merging.** The column-gap threshold (1.5em) was tuned by guesswork; on a
    real PDF table it merged cells ("Hotel per night EUR 180"). Caught the same way, fixed
    with a 0.8em threshold, and the sample PDFs are now part of the repo for re-checking.
+
+7. **Every delete was broken.** The CSRF guard required `Content-Type: application/json`
+   on every mutating request, but `DELETE` requests carry no body, so deleting a document or
+   a chat always failed with "Expected application/json". All the unit and integration
+   tests passed because they called the database layer directly. Caught by the end-to-end
+   browser test (`e2e/run.py`). Fixed by applying the JSON rule to POST/PUT/PATCH only:
+   HTML forms cannot send DELETE, so it isn't a CSRF vector.

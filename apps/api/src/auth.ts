@@ -67,11 +67,13 @@ export async function requireUser(req: Request, res: Response, next: NextFunctio
 }
 
 /**
- * CSRF defence for cookie auth: browsers cannot send a cross-site request with
- * Content-Type: application/json without a CORS preflight, which we never approve.
+ * CSRF defence for cookie auth, on top of SameSite=Lax: a cross-site page can only
+ * send "simple" requests (forms: GET/POST with form/text bodies) without a CORS
+ * preflight, which we never approve. Requiring JSON on POST/PUT/PATCH blocks those.
+ * DELETE needs no body and cannot be sent cross-site without a preflight, so it is allowed.
  */
 export function requireJsonForMutations(req: Request, res: Response, next: NextFunction) {
-  const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  const mutating = ['POST', 'PUT', 'PATCH'].includes(req.method);
   if (mutating && !req.is('application/json') && !req.path.startsWith('/api/uploads/local')) {
     res.status(415).json({ error: 'Expected application/json' });
     return;
