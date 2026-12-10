@@ -1,9 +1,13 @@
 {
   "name": "docchat",
   "private": true,
-  "workspaces": ["apps/api", "apps/web"],
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
   "scripts": {
     "dev": "npm run dev -w apps/api & npm run dev -w apps/web",
+    "db:migrate": "npm run db:migrate -w apps/api",
     "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
     "test": "npm test -w apps/api",
     "build": "npm run build -w apps/web"

@@ -11,5 +11,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src", "api", "test", "scripts"]
+  "include": ["src", "test", "scripts"]
 }
