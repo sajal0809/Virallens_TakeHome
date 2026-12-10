@@ -93,20 +93,25 @@ documentsRouter.post('/documents', async (req, res) => {
   const created = await withUser(user.id, async (db) => {
     let familyId: string | null = null;
     let version = 1;
+    let title = input.title;
     if (input.replacesFamilyId) {
-      const { rows } = await db.query<{ max: number | null }>(
-        'select max(version) as max from documents where family_id = $1 and user_id = $2',
+      // A new version keeps the document's existing title, whatever the new file is called.
+      const { rows } = await db.query<{ max: number | null; title: string | null }>(
+        `select max(version) as max,
+                (array_agg(title order by is_current desc, version desc))[1] as title
+           from documents where family_id = $1 and user_id = $2`,
         [input.replacesFamilyId, user.id],
       );
       if (rows[0]?.max == null) return null;
       familyId = input.replacesFamilyId;
       version = rows[0].max + 1;
+      title = rows[0].title ?? title;
     }
     const { rows } = await db.query<{ id: string }>(
       `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname)
        values ($1, coalesce($2, gen_random_uuid()), $3, $4, $5, $6, $7, $8)
        returning id`,
-      [user.id, familyId, version, input.title, input.fileName, input.mimeType, input.sizeBytes, input.pathname],
+      [user.id, familyId, version, title, input.fileName, input.mimeType, input.sizeBytes, input.pathname],
     );
     return rows[0]?.id ?? null;
   });
