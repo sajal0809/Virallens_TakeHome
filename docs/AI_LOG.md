@@ -45,3 +45,9 @@ Each entry: what it did, how it was caught, what changed.
    tests passed because they called the database layer directly. Caught by the end-to-end
    browser test (`e2e/run.py`). Fixed by applying the JSON rule to POST/PUT/PATCH only:
    HTML forms cannot send DELETE, so it isn't a CSRF vector.
+
+8. **First Vercel deploy failed.** I moved the API to Vercel's zero-config Express entrypoint
+   (`src/index.ts` default-exporting the app) after reading the docs, but the entry only
+   imported `createApp` from another file. Vercel's detector looks for a file that imports
+   `express` *itself*, so the build failed with "No entrypoint found which imports express".
+   Caught by the first real deployment's build log; fixed by importing express in the entry.
