@@ -1,33 +1,17 @@
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
 import { SignJWT, jwtVerify } from 'jose';
 import { config } from './config.js';
 
-const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, keylen: number) => Promise<Buffer>;
-
 export const SESSION_COOKIE = 'docchat_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
-
-/** scrypt with a random 16-byte salt. Format: scrypt$<salt b64>$<hash b64> */
-export async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16);
-  const hash = await scrypt(password, salt, 64);
-  return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
-}
-
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [scheme, saltB64, hashB64] = stored.split('$');
-  if (scheme !== 'scrypt' || !saltB64 || !hashB64) return false;
-  const expected = Buffer.from(hashB64, 'base64');
-  const actual = await scrypt(password, Buffer.from(saltB64, 'base64'), expected.length);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
+/** Bumped when sessions must be invalidated (v2: Google-only sign-in; old password sessions end). */
+const SESSION_AUDIENCE = 'docchat-session-v2';
 
 export async function issueSession(res: Response, user: { id: string; email: string }) {
   const token = await new SignJWT({ email: user.email })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)
+    .setAudience(SESSION_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(`${SESSION_TTL_SECONDS}s`)
     .sign(config.jwtSecret);
@@ -56,7 +40,10 @@ export async function requireUser(req: Request, res: Response, next: NextFunctio
     return;
   }
   try {
-    const { payload } = await jwtVerify(token, config.jwtSecret, { algorithms: ['HS256'] });
+    const { payload } = await jwtVerify(token, config.jwtSecret, {
+      algorithms: ['HS256'],
+      audience: SESSION_AUDIENCE,
+    });
     if (!payload.sub || typeof payload.email !== 'string') throw new Error('bad payload');
     (req as AuthedRequest).user = { id: payload.sub, email: payload.email };
     next();

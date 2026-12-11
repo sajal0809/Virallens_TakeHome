@@ -1,6 +1,6 @@
 import os
 """End-to-end test: two users, uploads, versioning, deletion, isolation.
-Run the API and web app first, then: pip install playwright && playwright install chromium && python3 e2e/run.py
+Run the API (with DEV_LOGIN=1) and web app first, then: pip install playwright && playwright install chromium && python3 e2e/run.py
 With FAKE_LLM=1 the answers are keyword-based; with a real OpenAI key some checks depend on model wording."""
 import json, re, sys, time
 from playwright.sync_api import sync_playwright, expect
@@ -19,8 +19,14 @@ with sync_playwright() as p:
     page.goto(BASE + '/')
     page.wait_for_url('**/login')
     email = f'alice{int(time.time())}@example.com'
-    page.fill('input[type=email]', email); page.fill('input[type=password]', 'correct horse 1')
-    page.click('button:has-text("Create account")')
+    check('login page offers Google sign-in only', page.locator('a:has-text("Continue with Google")').count() == 1
+          and page.locator('input[type=password]').count() == 0)
+    r = page.request.post(BASE + '/api/auth/signup', data=json.dumps({'email': email, 'password': 'x' * 12}), headers={'Content-Type': 'application/json'})
+    check('password sign-up endpoint is gone', r.status in (401, 404), str(r.status))
+    # Real Google can't run here; the dev-only login (DEV_LOGIN=1, refused in production) stands in.
+    r = page.request.post(BASE + '/api/auth/dev-login', data=json.dumps({'email': email}), headers={'Content-Type': 'application/json'})
+    assert r.ok, r.text()
+    page.goto(BASE + '/')
     page.wait_for_selector('text=Start by uploading a document')
     page.screenshot(path=shots+'01-empty.png')
 
@@ -85,8 +91,8 @@ with sync_playwright() as p:
     # Second user sees nothing and can't fetch first user's file
     ctx2 = b.new_context(viewport={'width': 1360, 'height': 860}); p2 = ctx2.new_page()
     p2.goto(BASE + '/login')
-    p2.fill('input[type=email]', 'bob'+email); p2.fill('input[type=password]', 'another pass 2')
-    p2.click('button:has-text("Create account")'); p2.wait_for_selector('text=Start by uploading a document')
+    assert p2.request.post(BASE + '/api/auth/dev-login', data=json.dumps({'email': 'bob' + email}), headers={'Content-Type': 'application/json'}).ok
+    p2.goto(BASE + '/'); p2.wait_for_selector('text=Start by uploading a document')
     r = p2.request.get(BASE + doc_path)
     check("other user's file returns 404", r.status == 404, str(r.status))
     r = p2.request.get(BASE + '/api/documents')

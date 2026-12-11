@@ -163,4 +163,18 @@ create trigger documents_redact_on_delete
   for each row execute function redact_messages_citing_document();
 `,
   },
+  {
+    name: '002_google_sign_in.sql',
+    sql: String.raw`
+-- Sign-in is Google-only: Google verifies that the person owns the email address.
+-- Accounts created by the old email+password sign-up never had their email verified,
+-- so they cannot sign in any more and must not block a verified user with the same email.
+alter table users add column google_sub text;
+alter table users add column name text;
+alter table users alter column password_hash drop not null;
+create unique index users_google_sub_key on users (google_sub);
+drop index users_email_key;
+create unique index users_verified_email_key on users (lower(email)) where google_sub is not null;
+`,
+  },
 ];

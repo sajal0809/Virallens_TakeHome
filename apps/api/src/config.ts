@@ -53,6 +53,19 @@ export const config = {
     return process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small';
   },
   embeddingDimensions: 1536,
+  /** Google OAuth client (Google Cloud console > Google Auth Platform > Clients). */
+  get googleClientId() {
+    return required('GOOGLE_CLIENT_ID');
+  },
+  get googleClientSecret() {
+    return required('GOOGLE_CLIENT_SECRET');
+  },
+  /** Public URL of the web app (the OAuth redirect lands there and is proxied to the API). */
+  get appUrl() {
+    return (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+  },
+  /** DEV_LOGIN=1 enables a password-less test login for local E2E tests. Refused in production. */
+  devLogin: process.env.DEV_LOGIN === '1',
   /** When unset, uploads go to local disk (development only). */
   blobToken: process.env.BLOB_READ_WRITE_TOKEN || '',
   isProduction: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),

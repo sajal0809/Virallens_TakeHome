@@ -1,90 +1,83 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { z } from 'zod';
-import {
-  clearSession,
-  hashPassword,
-  issueSession,
-  requireUser,
-  verifyPassword,
-  userOf,
-} from '../auth.js';
+import { clearSession, issueSession, requireUser, userOf } from '../auth.js';
+import { config } from '../config.js';
 import { query } from '../db.js';
+import { authorizeUrl, exchangeCode, newOAuthState, sealState, unsealState, verifyIdToken } from '../google.js';
 
+/**
+ * Sign-in is Google-only, so every account's email is verified by Google.
+ * Email+password sign-up was removed: it let anyone register with an address they don't own.
+ */
 export const authRouter = Router();
 
-const credentials = z.object({
-  email: z.string().trim().toLowerCase().email().max(254),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+const STATE_COOKIE = 'docchat_oauth';
+const stateCookieOptions = {
+  httpOnly: true,
+  secure: config.isProduction,
+  sameSite: 'lax' as const, // must survive the top-level redirect back from Google
+  path: '/api/auth',
+  maxAge: 10 * 60 * 1000,
+};
+
+function backToLogin(res: Response, error: string) {
+  res.redirect(303, `${config.appUrl}/login?error=${encodeURIComponent(error)}`);
+}
+
+authRouter.get('/google', async (_req, res) => {
+  const pending = newOAuthState();
+  res.cookie(STATE_COOKIE, await sealState(pending), stateCookieOptions);
+  res.redirect(303, authorizeUrl(pending));
 });
 
-const MAX_FAILED_LOGINS = 5;
-const LOCK_MINUTES = 15;
+authRouter.get('/google/callback', async (req, res) => {
+  const { code, state, error } = req.query;
+  const sealed: unknown = req.cookies?.[STATE_COOKIE];
+  res.clearCookie(STATE_COOKIE, { path: '/api/auth' });
 
-authRouter.post('/signup', async (req, res) => {
-  const parsed = credentials.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
-    return;
+  if (typeof error === 'string') return backToLogin(res, 'Google sign-in was cancelled.');
+  if (typeof code !== 'string' || typeof state !== 'string' || typeof sealed !== 'string') {
+    return backToLogin(res, 'Sign-in expired. Please try again.');
   }
-  const { email, password } = parsed.data;
-  const passwordHash = await hashPassword(password);
-  const result = await query<{ id: string; email: string }>(
-    `insert into users (email, password_hash) values ($1, $2)
-     on conflict (lower(email)) do nothing
-     returning id, email`,
-    [email, passwordHash],
-  );
-  const user = result.rows[0];
-  if (!user) {
-    res.status(409).json({ error: 'An account with this email already exists' });
-    return;
+  try {
+    const pending = await unsealState(sealed);
+    if (pending.state !== state) throw new Error('state mismatch');
+    const idToken = await exchangeCode(code, pending.verifier);
+    const identity = await verifyIdToken(idToken, { clientId: config.googleClientId, nonce: pending.nonce });
+
+    const { rows } = await query<{ id: string; email: string }>(
+      `insert into users (email, google_sub, name) values ($1, $2, $3)
+       on conflict (google_sub) do update set email = excluded.email, name = excluded.name
+       returning id, email`,
+      [identity.email, identity.sub, identity.name],
+    );
+    await issueSession(res, rows[0]!);
+    res.redirect(303, `${config.appUrl}/`);
+  } catch (err) {
+    console.error('google sign-in failed', { error: err instanceof Error ? err.message : String(err) });
+    backToLogin(res, 'Google sign-in failed. Please try again.');
   }
-  await issueSession(res, user);
-  res.status(201).json({ user });
 });
 
-authRouter.post('/login', async (req, res) => {
-  const parsed = credentials.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid email or password' });
-    return;
-  }
-  const { email, password } = parsed.data;
-  const { rows } = await query<{
-    id: string;
-    email: string;
-    password_hash: string;
-    locked: boolean;
-  }>(
-    `select id, email, password_hash, coalesce(locked_until > now(), false) as locked
-       from users where lower(email) = $1`,
-    [email],
-  );
-  const user = rows[0];
-  if (user?.locked) {
-    res.status(429).json({ error: `Too many failed attempts. Try again in ${LOCK_MINUTES} minutes.` });
-    return;
-  }
-  // Same response for unknown email and wrong password, so emails can't be enumerated.
-  if (!user || !(await verifyPassword(password, user.password_hash))) {
-    if (user) {
-      await query(
-        `update users
-            set locked_until = case when failed_logins + 1 >= $2
-                                    then now() + make_interval(mins => $3) end,
-                failed_logins = case when failed_logins + 1 >= $2 then 0
-                                     else failed_logins + 1 end
-          where id = $1`,
-        [user.id, MAX_FAILED_LOGINS, LOCK_MINUTES],
-      );
+// Local end-to-end tests only (no Google available there). Refused in production.
+if (config.devLogin) {
+  if (config.isProduction) throw new Error('DEV_LOGIN must never be enabled in production');
+  authRouter.post('/dev-login', async (req, res) => {
+    const email = z.string().email().safeParse(req.body?.email);
+    if (!email.success) {
+      res.status(400).json({ error: 'email required' });
+      return;
     }
-    res.status(401).json({ error: 'Invalid email or password' });
-    return;
-  }
-  await query('update users set failed_logins = 0, locked_until = null where id = $1', [user.id]);
-  await issueSession(res, user);
-  res.json({ user: { id: user.id, email: user.email } });
-});
+    const { rows } = await query<{ id: string; email: string }>(
+      `insert into users (email, google_sub, name) values ($1, $2, null)
+       on conflict (google_sub) do update set email = excluded.email
+       returning id, email`,
+      [email.data.toLowerCase(), `dev:${email.data.toLowerCase()}`],
+    );
+    await issueSession(res, rows[0]!);
+    res.json({ user: rows[0] });
+  });
+}
 
 authRouter.post('/logout', (_req, res) => {
   clearSession(res);

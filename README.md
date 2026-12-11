@@ -13,7 +13,7 @@ answer isn't in your documents, the app says so instead of guessing.
 | User said | What the app does |
 |---|---|
 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | The model must attach a **verbatim quote** to every source it cites. The server checks each quote against the stored text and **drops any citation it can't find**. If no citation survives, the user sees "No verified answer" and the raw passages, never a confident-sounding guess. Citations show document, version and the **exact page the quote is on**, with a link that opens the original at that page. |
-| "My documents are private. Nobody else should ever see them, or anything taken from them." | Two independent layers: every query filters by user, **and** Postgres Row Level Security is *forced* on every user table, scoped per transaction. A query that forgets its `WHERE` clause still returns nothing from another account (there's a test for exactly that). Files live in a **private** Blob store under a per-user prefix; upload tokens only allow that prefix. No document text is logged. |
+| "My documents are private. Nobody else should ever see them, or anything taken from them." | Sign-in is **Google only**, so every account's email is verified by Google; nobody can register as someone else. Then two independent layers: every query filters by user, **and** Postgres Row Level Security is *forced* on every user table, scoped per transaction. A query that forgets its `WHERE` clause still returns nothing from another account (there's a test for exactly that). Files live in a **private** Blob store under a per-user prefix; upload tokens only allow that prefix. No document text is logged. |
 | "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. |
 | "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. Scanned pages without a text layer are flagged instead of silently ignored. |
 | "Half my documents were written by other people. I don't always know what's in them." | Every upload gets a short **"What's in it"** overview and suggested questions. Document text is treated as untrusted data. If a document contains text that tries to instruct an AI ("ignore previous instructions…"), the app flags it, and the answering prompt never follows it. |
@@ -67,6 +67,9 @@ Two Vercel projects from this one repo:
    - Environment variable: **one** model key. `GEMINI_API_KEY` (free tier, from aistudio.google.com) or
      `OPENAI_API_KEY`. The provider is picked from whichever is set (`LLM_PROVIDER` forces one).
      Optional: `JWT_SECRET` (`openssl rand -base64 48`); if unset, the session key is derived from `DATABASE_URL`.
+   - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (Google Cloud console → Google Auth
+     Platform → Clients → Web application, redirect URI `<APP_URL>/api/auth/google/callback`) and
+     `APP_URL` (the web app's URL).
    - Optional model overrides: `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`, with
      `GEMINI_FALLBACK_CHAT_MODEL` = `gemini-3.8-flash` tried on a rate limit), `GEMINI_EMBEDDING_MODEL`
      (`gemini-embedding-001`), `OPENAI_CHAT_MODEL` (`gpt-5.4-mini`), `OPENAI_EMBEDDING_MODEL` (`text-embedding-3-small`).
@@ -80,7 +83,7 @@ Two Vercel projects from this one repo:
 Needs Node 20+ and Postgres 15+ with pgvector (or a free Neon database).
 ```bash
 npm install
-cp apps/api/.env.example apps/api/.env   # fill in DATABASE_URL and GEMINI_API_KEY (or OPENAI_API_KEY)
+cp apps/api/.env.example apps/api/.env   # DATABASE_URL, GEMINI_API_KEY, Google client (or DEV_LOGIN=1)
 npm run db:migrate
 npm run dev                              # API on :4000, web on http://localhost:3000
 ```
@@ -91,7 +94,7 @@ production) a deterministic stand-in replaces the model provider, so the whole f
 ```bash
 npm test                                                 # parser, chunker, citation verification
 TEST_DATABASE_URL=postgres://... npm test                # + RLS isolation, versioning, deletion on real Postgres
-python3 e2e/run.py                                       # browser: two users, upload, ask, replace, delete
+python3 e2e/run.py                                       # browser (API with DEV_LOGIN=1): two users, upload, ask, replace, delete
 ```
 The database tests must use a role that is **not a superuser**, because superusers bypass RLS and would hide bugs.
 Sample documents (a 3-page report with tables and running headers, two policy versions, a Word contract,
@@ -113,10 +116,16 @@ and a note containing a prompt injection) are in `samples/`.
 - **Row Level Security as the second lock.** App-level `WHERE user_id = …` is easy to forget in one
   query. Forced RLS with a per-transaction `app.user_id` makes the database refuse instead. It works with
   Neon's pooled (PgBouncer) connections because the setting is transaction-local.
-- **Own auth instead of a provider.** Email + password (scrypt), a signed session in an httpOnly,
-  SameSite=Lax cookie, lockout after 5 failures, and the same error for unknown email and wrong password.
-  The web app proxies `/api`, so the cookie is first-party and the API needs no CORS. Mutating requests
-  must be JSON, which blocks form-based CSRF.
+- **Google sign-in only, implemented directly.** The first version had email + password sign-up, which
+  let anyone register with an address they don't own. Now the API runs the OAuth authorization-code flow
+  with **state** (CSRF), **nonce** (replay) and **PKCE**, and verifies Google's ID token itself
+  (signature against Google's keys, issuer, audience, expiry, nonce, and `email_verified`). No auth
+  library or vendor, no password storage, no email service. The pending OAuth values live in a
+  10-minute signed cookie because serverless instances share no memory. Sessions are a signed JWT in an
+  httpOnly, SameSite=Lax cookie, versioned so the switch invalidated every old password session. The web
+  app proxies `/api`, so the cookie is first-party and the API needs no CORS. Mutating requests must be
+  JSON, which blocks form-based CSRF. Old unverified password accounts were disabled, not merged into
+  Google accounts, so a squatter can't pre-plant documents for a real user.
 - **Exact vector search, no ANN index.** Searches are always limited to one user's current documents.
   An exact scan over a few thousand vectors takes milliseconds and never drops results. An HNSW index with
   a filter can silently return fewer matches. Switch to HNSW (pgvector ≥ 0.8 iterative scans) or per-user
@@ -139,8 +148,8 @@ and a note containing a prompt injection) are in `samples/`.
   add for 1,000-page files or bulk uploads.
 - **Streaming answers.** Answers are verified *after* generation; streaming unverified text and then
   retracting citations would undermine trust. With more time: stream, then show verification badges.
-- **Email verification and password reset.** Both need an email provider. The schema and auth flow leave
-  room for them; skipping them keeps sign-up instant for reviewers.
+- **Other sign-in methods** (email codes, Microsoft, Apple). Google covers verified sign-up for nearly
+  everyone at zero cost; an emailed-code flow is the next addition for people without Google accounts.
 - **Sharing and teams.** Privacy was the explicit requirement; sharing is a deliberate, separate feature.
 - **Other formats** (XLSX, PPTX, HTML, images). The parser interface makes them additive.
 - **Multi-column PDF layouts.** Two-column academic papers can interleave columns. Contracts, policies and

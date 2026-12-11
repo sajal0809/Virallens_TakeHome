@@ -33,6 +33,10 @@ Answers must be grounded in the user's own documents, with citations they can ch
    (inside the same transaction, so failures roll back) and redacts chat answers that cited it
    (DB trigger).
 
+6. **Verified identity.** Sign-in is Google-only (`google.ts`): state + nonce + PKCE, and the ID
+   token is verified locally, including `email_verified`. Never add a sign-up path that doesn't
+   verify email ownership. `DEV_LOGIN` exists for local tests only and must stay refused in production.
+
 ## Conventions
 - Strict TypeScript, no `any`. Validate every request body with zod.
 - Parsing, chunking and citation checking are pure functions with unit tests.
