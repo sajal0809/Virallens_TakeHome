@@ -40,7 +40,7 @@ with sync_playwright() as p:
         n = page.locator('main .prose-answer').count()
         page.fill('textarea', q); page.keyboard.press('Enter')
         page.wait_for_function(f"document.querySelectorAll('main .prose-answer').length > {n}", timeout=60000)
-        last = page.locator('main .space-y-3').last
+        last = page.locator('[data-answer]').last
         return last.inner_text()
 
     a = ask('What was the operating margin in Q3?')
@@ -77,7 +77,7 @@ with sync_playwright() as p:
         chat = page.request.get(BASE + '/api/conversations').json()['conversations'][0]['id']
         docs = page.request.get(BASE + '/api/documents?conversationId=' + chat).json()['documents']
         return {d['title']: '/api/documents/%s/file' % d['id'] for d in docs}
-    check('answers show no file links', page.locator('main a[href*="/api/documents/"]').count() == 0)
+    check('answers show no file links', page.locator('[data-answer] a[href*="/api/documents/"]').count() == 0)
     doc_path = file_paths()['acme freight msa']
 
     # Delete the annual report -> its answer is redacted
@@ -96,7 +96,7 @@ with sync_playwright() as p:
     first_chat = page.request.get(BASE + '/api/conversations').json()['conversations'][0]
     check('first chat is named after its first question', 'operating margin' in first_chat['title'].lower(), first_chat['title'])
     page.click('button:has-text("New chat")')
-    page.wait_for_selector('text=Upload files to start a new chat')
+    page.wait_for_selector('text=Start by uploading a document')
     check('a new chat starts with no files', page.locator('textarea').is_disabled() and page.locator('aside li span.rounded.border').count() == 0)
     page.set_input_files('input[type=file][multiple]', [S+'acme-freight-msa.docx'])
     page.wait_for_function("[...document.querySelectorAll('aside li span.rounded.border')].some(e => e.textContent==='Ready')", timeout=60000)

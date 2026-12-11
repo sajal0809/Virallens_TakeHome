@@ -47,7 +47,7 @@ export default function LoginPage() {
             href="/api/auth/google"
             onClick={() => setBusy(true)}
             aria-disabled={busy}
-            className={`flex w-full items-center justify-center gap-3 rounded-lg border border-stone-300 bg-white py-2.5 font-medium hover:bg-stone-50 ${
+            className={`flex w-full items-center justify-center gap-3 rounded-lg border border-stone-300 bg-surface py-2.5 font-medium hover:bg-stone-50 ${
               busy ? 'pointer-events-none opacity-60' : ''
             }`}
           >

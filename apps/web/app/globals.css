@@ -1,25 +1,82 @@
 @import "tailwindcss";
 
+/* Dark mode follows a .dark class on <html> (set before first paint by the script in layout.tsx). */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-serif: "Iowan Old Style", "Charter", "Georgia", ui-serif, serif;
-  --color-ink: #1c1917;
-  --color-paper: #faf8f5;
+  /* Semantic colours: components use these, so one switch restyles the app. */
+  --color-ink: #18181b;        /* main text */
+  --color-paper: #ffffff;      /* page background */
+  --color-surface: #ffffff;    /* cards, inputs */
+  --color-sidebar: #f8f8f7;
+  --color-line: #ececea;       /* borders */
+  --color-chip: #f4f4f3;       /* chips, user messages, hover */
   --color-accent: #0f766e;
   --color-accent-soft: #ccebe7;
+  --color-on-accent: #ffffff;  /* text on accent backgrounds */
+}
+
+/*
+ * Dark theme: the semantic colours, plus Tailwind's own palette flipped (light
+ * shades become dark and the reverse), so every existing grey, red, amber and
+ * green utility still reads correctly without a dark: variant on each element.
+ */
+.dark {
+  color-scheme: dark;
+  --color-ink: #ececee;
+  --color-paper: #18181a;
+  --color-surface: #212124;
+  --color-sidebar: #131315;
+  --color-line: #2e2e33;
+  --color-chip: #2a2a2e;
+  --color-accent: #2dd4bf;
+  --color-accent-soft: #134e4a;
+  --color-on-accent: #042f2e;
+
+  --color-stone-50: #1d1d20;
+  --color-stone-100: #26262a;
+  --color-stone-200: #303035;
+  --color-stone-300: #3f3f46;
+  --color-stone-400: #8b8b94;
+  --color-stone-500: #a1a1aa;
+  --color-stone-600: #b9b9c1;
+  --color-stone-700: #d4d4d8;
+  --color-stone-800: #e4e4e7;
+  --color-stone-900: #f4f4f5;
+  --color-stone-950: #fafafa;
+
+  --color-red-50: #3b1719;
+  --color-red-200: #6b2a2e;
+  --color-red-600: #f87171;
+  --color-red-700: #fca5a5;
+  --color-red-900: #fecaca;
+  --color-amber-50: #332710;
+  --color-amber-200: #5c4318;
+  --color-amber-300: #6e521d;
+  --color-amber-700: #fcd34d;
+  --color-amber-800: #fcd34d;
+  --color-amber-900: #fde68a;
+  --color-amber-950: #fef3c7;
+  --color-emerald-50: #0f2e26;
+  --color-emerald-200: #175443;
+  --color-emerald-700: #6ee7b7;
+  --color-teal-800: #5eead4;
+  --color-teal-900: #99f6e4;
 }
 
 html, body { height: 100%; }
 body { background: var(--color-paper); color: var(--color-ink); }
 
 /* Answer typography */
-.prose-answer p { margin: 0 0 0.6rem; line-height: 1.6; }
+.prose-answer p { margin: 0 0 0.6rem; line-height: 1.65; }
 .prose-answer p:last-child { margin-bottom: 0; }
 .prose-answer ul, .prose-answer ol { margin: 0.25rem 0 0.6rem 1.25rem; }
 .prose-answer ul { list-style: disc; }
 .prose-answer ol { list-style: decimal; }
-.prose-answer li { margin: 0.2rem 0; line-height: 1.55; }
+.prose-answer li { margin: 0.2rem 0; line-height: 1.6; }
 .prose-answer strong { font-weight: 600; }
 .prose-answer table { border-collapse: collapse; margin: 0.5rem 0; font-size: 0.875rem; }
-.prose-answer th, .prose-answer td { border: 1px solid #e7e5e4; padding: 0.25rem 0.5rem; text-align: left; }
-.prose-answer code { font-size: 0.85em; background: #f5f5f4; padding: 0.05rem 0.3rem; border-radius: 4px; }
+.prose-answer th, .prose-answer td { border: 1px solid var(--color-line); padding: 0.25rem 0.5rem; text-align: left; }
+.prose-answer code { font-size: 0.85em; background: var(--color-chip); padding: 0.05rem 0.3rem; border-radius: 4px; }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { ACCEPT, api, formatBytes, type DocumentItem, type User } from '@/lib/api';
 import { uploadDocument, validateFile } from '@/lib/upload';
 import { findNameMatch } from '@/lib/versions';
@@ -21,7 +21,16 @@ interface VersionQuestion {
   match: DocumentItem;
 }
 
+/** Lets the chat's composer (+ button, drag and drop) start uploads here. */
+export interface DocumentListHandle {
+  openPicker: () => void;
+  addFiles: (files: File[]) => void;
+}
+
 interface Props {
+  ref?: Ref<DocumentListHandle>;
+  /** Called when an upload starts or a question needs answering, so the panel can open. */
+  onAttention?: () => void;
   user: User;
   /** Title of the open chat, or null for a new chat that doesn't exist yet. */
   chatTitle: string | null;
@@ -34,7 +43,7 @@ interface Props {
   onDeleted: () => Promise<void>;
 }
 
-export function DocumentList({ user, chatTitle, documents, ensureConversation, scope, onScope, onChanged, onDeleted }: Props) {
+export function DocumentList({ ref, onAttention, user, chatTitle, documents, ensureConversation, scope, onScope, onChanged, onDeleted }: Props) {
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [dragging, setDragging] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -45,8 +54,14 @@ export function DocumentList({ user, chatTitle, documents, ensureConversation, s
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...change } : u)));
   }
 
+  useImperativeHandle(ref, () => ({
+    openPicker: () => fileInput.current?.click(),
+    addFiles: (files: File[]) => void startUploads(files),
+  }));
+
   async function startUploads(files: File[], replacesFamilyId?: string, keepSeparate?: boolean) {
     if (files.length === 0) return;
+    onAttention?.();
     let conversationId: string;
     try {
       conversationId = await ensureConversation();
@@ -98,7 +113,7 @@ export function DocumentList({ user, chatTitle, documents, ensureConversation, s
   return (
     <section className="px-4 py-4">
       <div className="flex items-center justify-between mb-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-stone-500">Files in this chat</h2>
+        <p className="text-xs text-stone-500">Answers in this chat come only from these files.</p>
         <button onClick={() => fileInput.current?.click()} className="text-sm text-accent font-medium hover:underline">
           Upload
         </button>
@@ -166,10 +181,10 @@ export function DocumentList({ user, chatTitle, documents, ensureConversation, s
                   Replacing keeps the old file in the version history, but answers then come only from the new one.
                 </p>
                 <div className="flex flex-wrap gap-2 mt-2">
-                  <button onClick={() => answer('replace')} className="rounded-md bg-accent text-white px-3 py-1.5 text-xs font-medium">
+                  <button onClick={() => answer('replace')} className="rounded-md bg-accent text-on-accent px-3 py-1.5 text-xs font-medium">
                     Replace {q.match.title}
                   </button>
-                  <button onClick={() => answer('keep')} className="rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium">
+                  <button onClick={() => answer('keep')} className="rounded-md border border-amber-300 bg-surface px-3 py-1.5 text-xs font-medium">
                     Keep both
                   </button>
                   <button onClick={() => answer('cancel')} className="px-2 py-1.5 text-xs text-stone-600 hover:text-ink">
@@ -329,7 +344,7 @@ function DocumentRow({
   const pending = doc.pendingVersion;
 
   return (
-    <li className={`rounded-lg border ${isScope ? 'border-accent ring-1 ring-accent' : 'border-stone-200'} bg-white`}>
+    <li className={`rounded-lg border ${isScope ? 'border-accent ring-1 ring-accent' : 'border-stone-200'} bg-surface`}>
       <button onClick={onToggle} className="w-full text-left px-3 py-2" aria-expanded={expanded}>
         <div className="flex items-start justify-between gap-2">
           <span className="text-sm font-medium leading-snug break-words">{doc.title}</span>
@@ -352,14 +367,14 @@ function DocumentRow({
             <button
               onClick={() => void resolveLikelyVersion('replace')}
               disabled={busy}
-              className="rounded-md bg-accent text-white px-2.5 py-1 font-medium disabled:opacity-60"
+              className="rounded-md bg-accent text-on-accent px-2.5 py-1 font-medium disabled:opacity-60"
             >
               Replace {doc.likelyVersionOf.title}
             </button>
             <button
               onClick={() => void resolveLikelyVersion('keep')}
               disabled={busy}
-              className="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-medium disabled:opacity-60"
+              className="rounded-md border border-amber-300 bg-surface px-2.5 py-1 font-medium disabled:opacity-60"
             >
               Keep both
             </button>
@@ -450,7 +465,7 @@ function DocumentRow({
                 <button
                   onClick={() => void remove()}
                   disabled={busy}
-                  className="rounded-md bg-red-700 text-white px-3 py-1.5 font-medium disabled:opacity-60"
+                  className="rounded-md bg-red-700 dark:bg-red-600 text-white dark:text-stone-50 px-3 py-1.5 font-medium disabled:opacity-60"
                 >
                   {busy ? 'Deleting…' : 'Delete permanently'}
                 </button>

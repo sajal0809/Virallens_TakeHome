@@ -14,7 +14,7 @@ Each **chat is its own workspace**, like a project in ChatGPT or Claude: you upl
 answers in that chat come only from its files. Start a new chat for a different set of documents; chats
 can be renamed, and deleting a chat deletes its files. Questions can be typed or **spoken** (🎤, using the
 browser's own speech recognition in Chrome, Edge and Safari); spoken words land in the box to check before
-asking.
+asking. Light and dark mode follow the system setting until you pick one in the sidebar.
 
 | User said | What the app does |
 |---|---|

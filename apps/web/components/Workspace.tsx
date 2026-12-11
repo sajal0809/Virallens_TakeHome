@@ -3,8 +3,9 @@
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Conversation, type DocumentItem, type Message, type User } from '@/lib/api';
+import { useTheme } from '@/lib/theme';
 import { ChatView } from './ChatView';
-import { DocumentList } from './DocumentList';
+import { DocumentList, type DocumentListHandle } from './DocumentList';
 
 /**
  * Each chat is its own workspace: files are uploaded into the open chat, and answers
@@ -18,6 +19,9 @@ export function Workspace({ user }: { user: User }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [scope, setScope] = useState<DocumentItem | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const files = useRef<DocumentListHandle>(null);
+  const [theme, setTheme] = useTheme();
   const loadSeq = useRef(0);
   const currentChat = useRef<string | null>(null);
   currentChat.current = conversationId;
@@ -72,6 +76,12 @@ export function Workspace({ user }: { user: User }) {
     return () => clearInterval(t);
   }, [anyProcessing, refreshDocuments]);
 
+  // A file waiting on "Replace or keep both?" must not sit hidden in a closed panel.
+  const needsAnswer = documents?.some((d) => d.likelyVersionOf) ?? false;
+  useEffect(() => {
+    if (needsAnswer) setFilesOpen(true);
+  }, [needsAnswer]);
+
   /** Uploading into a brand-new chat creates the chat first. */
   async function ensureConversation(): Promise<string> {
     if (currentChat.current) return currentChat.current;
@@ -107,91 +117,107 @@ export function Workspace({ user }: { user: User }) {
   }
 
   const openTitle = conversations?.find((c) => c.id === conversationId)?.title;
+  const fileCount = documents?.length ?? 0;
+  const groups = groupByDay(conversations ?? []);
 
   return (
-    <div className="h-full flex">
+    <div className="h-full flex bg-paper text-ink">
       <aside
-        className={`${sidebarOpen ? 'flex' : 'hidden'} md:flex fixed md:static inset-0 z-30 md:z-auto w-full md:w-[340px] shrink-0 flex-col border-r border-stone-200 bg-white`}
+        aria-label="Chats"
+        className={`${sidebarOpen ? 'flex' : 'hidden'} md:flex fixed md:static inset-0 z-30 md:z-auto w-full md:w-[260px] shrink-0 flex-col bg-sidebar border-r border-line`}
       >
-        <header className="flex items-center justify-between px-4 h-14 border-b border-stone-200">
-          <div className="font-serif text-xl">DocChat</div>
+        <header className="flex items-center justify-between px-5 h-14">
+          <div className="font-semibold text-[17px] tracking-tight">DocChat</div>
           <button className="md:hidden text-sm text-stone-500" onClick={() => setSidebarOpen(false)}>
             Close
           </button>
         </header>
 
-        <div className="px-4 pt-4">
+        <div className="px-3">
           <button
             onClick={() => void openConversation(null)}
-            className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-medium text-left hover:bg-stone-50"
+            className="w-full flex items-center gap-2 h-10 px-3 rounded-xl border border-line bg-surface text-sm font-medium hover:bg-chip"
           >
-            + New chat
+            <PlusIcon />
+            New chat
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto">
-          <DocumentList
-            user={user}
-            chatTitle={conversationId ? (openTitle ?? 'this chat') : null}
-            documents={documents}
-            scope={scope}
-            ensureConversation={ensureConversation}
-            onScope={(d) => {
-              setScope(d);
-              setSidebarOpen(false);
-            }}
-            onChanged={async () => {
-              await refreshDocuments();
-              void refreshConversations();
-            }}
-            onDeleted={onDocumentDeleted}
-          />
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+          {conversations === null ? (
+            <p className="px-2 text-sm text-stone-400">Loading…</p>
+          ) : conversations.length === 0 ? (
+            <p className="px-2 text-sm text-stone-500">No chats yet. Add a file or ask a question to start one.</p>
+          ) : (
+            groups.map((g) => (
+              <section key={g.label}>
+                <h2 className="px-2 pb-1 text-xs text-stone-500">{g.label}</h2>
+                <ul className="space-y-0.5">
+                  {g.chats.map((c) => (
+                    <ChatRow
+                      key={c.id}
+                      chat={c}
+                      active={c.id === conversationId}
+                      onOpen={() => void openConversation(c.id)}
+                      onRename={(title) => renameConversation(c.id, title)}
+                      onDelete={() => deleteConversation(c.id)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))
+          )}
+        </nav>
 
-          <section className="px-4 py-4 border-t border-stone-200">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-stone-500 mb-2">Chats</h2>
-            {conversations === null ? (
-              <p className="text-sm text-stone-400">Loading…</p>
-            ) : conversations.length === 0 ? (
-              <p className="text-sm text-stone-400">No chats yet. Upload a file or ask a question to start one.</p>
-            ) : (
-              <ul className="space-y-0.5">
-                {conversations.map((c) => (
-                  <ChatRow
-                    key={c.id}
-                    chat={c}
-                    active={c.id === conversationId}
-                    onOpen={() => void openConversation(c.id)}
-                    onRename={(title) => renameConversation(c.id, title)}
-                    onDelete={() => deleteConversation(c.id)}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
-
-        <footer className="px-4 py-3 border-t border-stone-200 flex items-center justify-between text-sm">
-          <span className="truncate text-stone-500" title={user.email}>
-            {user.email}
-          </span>
-          <button onClick={() => void signOut()} className="text-stone-600 hover:text-ink">
-            Sign out
+        <footer className="px-3 pb-3 pt-2 space-y-1 border-t border-line">
+          <button
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            role="switch"
+            aria-checked={theme === 'dark'}
+            className="w-full flex items-center gap-3 h-10 px-2 rounded-lg text-sm text-stone-600 hover:bg-chip"
+          >
+            {theme === 'dark' ? <MoonIcon /> : <SunIcon />}
+            <span className="flex-1 text-left">Dark mode</span>
+            <span
+              aria-hidden="true"
+              className={`relative w-9 h-5 rounded-full transition-colors ${theme === 'dark' ? 'bg-accent' : 'bg-stone-300'}`}
+            >
+              <span
+                className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${theme === 'dark' ? 'left-[18px]' : 'left-0.5'}`}
+              />
+            </span>
           </button>
+          <div className="flex items-center gap-3 px-2 h-11">
+            <span className="w-7 h-7 shrink-0 rounded-full bg-accent text-on-accent grid place-items-center text-xs font-semibold">
+              {user.email.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="flex-1 min-w-0 truncate text-[13px] text-stone-600" title={user.email}>
+              {user.email}
+            </span>
+            <button onClick={() => void signOut()} className="text-[13px] text-stone-500 hover:text-ink">
+              Sign out
+            </button>
+          </div>
         </footer>
       </aside>
 
-      <main className="flex-1 min-w-0 flex flex-col">
-        <div className="flex items-center gap-3 h-14 px-4 border-b border-stone-200 bg-white">
-          <button onClick={() => setSidebarOpen(true)} className="md:hidden text-sm font-medium">
-            ☰ Chats &amp; files
+      <main className="flex-1 min-w-0 flex flex-col relative">
+        <div className="flex items-center gap-3 h-14 px-4 md:px-6 border-b border-line">
+          <button onClick={() => setSidebarOpen(true)} className="md:hidden text-sm font-medium" aria-label="Open chats">
+            ☰
           </button>
-          <span className="truncate font-medium text-sm md:text-base">{openTitle ?? 'New chat'}</span>
-          {documents && documents.length > 0 && (
-            <span className="shrink-0 text-xs text-stone-500">
-              · {documents.length} file{documents.length === 1 ? '' : 's'}
-            </span>
-          )}
+          <span className="flex-1 min-w-0 truncate font-semibold">{openTitle ?? 'New chat'}</span>
+          <button
+            onClick={() => setFilesOpen((o) => !o)}
+            aria-expanded={filesOpen}
+            className="flex items-center gap-1.5 h-8 px-3 rounded-full border border-line text-[13px] text-stone-700 hover:bg-chip"
+          >
+            <FileIcon />
+            {fileCount === 0 ? 'Add files' : `${fileCount} file${fileCount === 1 ? '' : 's'}`}
+          </button>
         </div>
+
+        <div className="flex-1 min-h-0 flex relative">
         <ChatView
           key={conversationId ?? 'new'}
           conversationId={conversationId}
@@ -200,6 +226,9 @@ export function Workspace({ user }: { user: User }) {
           documents={documents ?? []}
           scope={scope}
           onClearScope={() => setScope(null)}
+          onAddFiles={() => files.current?.openPicker()}
+          onDropFiles={(list) => files.current?.addFiles(list)}
+          onShowFiles={() => setFilesOpen(true)}
           onConversationCreated={(id) => {
             loadSeq.current++;
             currentChat.current = id;
@@ -208,8 +237,113 @@ export function Workspace({ user }: { user: User }) {
           }}
           onAsked={() => void refreshConversations()}
         />
+
+        {/* The chat's files: kept mounted (uploads keep running) and slid in when opened. */}
+        {filesOpen && (
+          <button
+            aria-label="Close files"
+            onClick={() => setFilesOpen(false)}
+            className="absolute inset-0 z-10 bg-black/20 dark:bg-black/50 md:hidden"
+          />
+        )}
+        <aside
+          aria-label="Files in this chat"
+          className={`${filesOpen ? 'flex' : 'hidden'} absolute inset-y-0 right-0 z-20 w-full sm:w-[380px] md:static md:w-[340px] md:shrink-0 md:shadow-none flex-col bg-surface border-l border-line shadow-xl`}
+        >
+          <div className="flex items-center justify-between px-4 h-12 border-b border-line">
+            <span className="text-sm font-semibold">Files in this chat</span>
+            <button onClick={() => setFilesOpen(false)} className="text-sm text-stone-500 hover:text-ink" aria-label="Close files">
+              ✕
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            <DocumentList
+              ref={files}
+              onAttention={() => setFilesOpen(true)}
+              user={user}
+              chatTitle={conversationId ? (openTitle ?? 'this chat') : null}
+              documents={documents}
+              scope={scope}
+              ensureConversation={ensureConversation}
+              onScope={(d) => {
+                setScope(d);
+                setFilesOpen(false);
+              }}
+              onChanged={async () => {
+                await refreshDocuments();
+                void refreshConversations();
+              }}
+              onDeleted={onDocumentDeleted}
+            />
+          </div>
+        </aside>
+        </div>
       </main>
     </div>
+  );
+}
+
+/** "Today", "Yesterday", "Previous 7 days", "Earlier", like other chat apps. */
+function groupByDay(chats: Conversation[]) {
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const day = 24 * 60 * 60 * 1000;
+  const label = (iso: string) => {
+    const t = new Date(iso).getTime();
+    if (t >= startOfToday.getTime()) return 'Today';
+    if (t >= startOfToday.getTime() - day) return 'Yesterday';
+    if (t >= startOfToday.getTime() - 7 * day) return 'Previous 7 days';
+    return 'Earlier';
+  };
+  const groups: { label: string; chats: Conversation[] }[] = [];
+  for (const c of chats) {
+    const l = label(c.updatedAt);
+    const g = groups.find((x) => x.label === l);
+    if (g) g.chats.push(c);
+    else groups.push({ label: l, chats: [c] });
+  }
+  return groups;
+}
+
+const iconProps = {
+  width: 16,
+  height: 16,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  'aria-hidden': true,
+};
+function PlusIcon() {
+  return (
+    <svg {...iconProps}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+function FileIcon() {
+  return (
+    <svg {...iconProps} width={14} height={14}>
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+      <path d="M14 3v6h6" />
+    </svg>
+  );
+}
+function SunIcon() {
+  return (
+    <svg {...iconProps}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </svg>
+  );
+}
+function MoonIcon() {
+  return (
+    <svg {...iconProps}>
+      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+    </svg>
   );
 }
 
@@ -268,7 +402,7 @@ function ChatRow({
               }
             }}
             aria-label="Chat name"
-            className="flex-1 min-w-0 rounded-md border border-stone-300 px-2 py-1 text-sm outline-none focus:border-accent"
+            className="flex-1 min-w-0 rounded-md border border-stone-300 bg-surface px-2 py-1 text-sm outline-none focus:border-accent"
           />
           <button disabled={busy} className="text-xs font-medium text-accent px-1">
             Save
@@ -281,14 +415,13 @@ function ChatRow({
 
   return (
     <li className="group">
-      <div className={`flex items-center rounded-md ${active ? 'bg-stone-100' : 'hover:bg-stone-100'}`}>
-        <button onClick={onOpen} className={`flex-1 min-w-0 text-left px-2 py-1.5 text-sm ${active ? 'font-medium' : ''}`}>
+      <div className={`flex items-center rounded-lg ${active ? 'bg-chip' : 'hover:bg-chip'}`}>
+        <button
+          onClick={onOpen}
+          aria-current={active ? 'page' : undefined}
+          className={`flex-1 min-w-0 text-left px-2.5 py-2 text-sm ${active ? 'font-medium text-ink' : 'text-stone-700'}`}
+        >
           <span className="block truncate">{chat.title}</span>
-          {chat.fileCount > 0 && (
-            <span className="block text-[11px] text-stone-400 font-normal">
-              {chat.fileCount} file{chat.fileCount === 1 ? '' : 's'}
-            </span>
-          )}
         </button>
         <button
           onClick={() => {
@@ -323,7 +456,7 @@ function ChatRow({
             <button
               onClick={() => void run(onDelete)}
               disabled={busy}
-              className="rounded-md bg-red-700 text-white px-3 py-1.5 font-medium disabled:opacity-60"
+              className="rounded-md bg-red-700 dark:bg-red-600 text-white dark:text-stone-50 px-3 py-1.5 font-medium disabled:opacity-60"
             >
               {busy ? 'Deleting…' : 'Delete chat'}
             </button>
