@@ -122,6 +122,41 @@ describe('checkCitations', () => {
     expect(JSON.stringify(result.diagnostics)).not.toMatch(/Payment|nope/);
   });
 
+  it('understands the marker styles models emit: 【1】, 【S2】, [^1], (S2)', () => {
+    const quotes = [
+      { source: 'S1', quote: 'Payment is due within 30 days' },
+      { source: 'S2', quote: 'Late payments accrue interest' },
+    ];
+    for (const [answer, expected] of [
+      ['Due in 30 days 【1】. Interest applies 【S2】.', 'Due in 30 days [1]. Interest applies [2].'],
+      ['Due in 30 days[^1]. Interest applies (S2).', 'Due in 30 days[1]. Interest applies [2].'],
+      ['Due in 30 days 【1†L3-L4】.', 'Due in 30 days [1] [2]'],
+    ] as const) {
+      const result = checkCitations(answer, quotes, sources);
+      expect(result.citations.length, answer).toBeGreaterThan(0);
+      expect(result.answer.startsWith(expected.replace(/ \[2\]$/, '').replace(/\.$/, '')), `${answer} -> ${result.answer}`).toBe(true);
+    }
+  });
+
+  it('keeps verified evidence even when the answer has no markers at all (the live bug)', () => {
+    const result = checkCitations(
+      'Payment is due within 30 days and late payments accrue interest.',
+      [
+        { source: 'S1', quote: 'Payment is due within 30 days' },
+        { source: 'S2', quote: 'Late payments accrue interest' },
+      ],
+      sources,
+    );
+    expect(result.citations.map((c) => c.chunkId)).toEqual(['chunk-S1', 'chunk-S2']);
+    expect(result.answer).toBe('Payment is due within 30 days and late payments accrue interest. [1][2]');
+  });
+
+  it('still adds nothing for quotes that fail verification', () => {
+    const result = checkCitations('Due in 45 days.', [{ source: 'S1', quote: 'Payment is due within 45 days' }], sources);
+    expect(result.citations).toHaveLength(0);
+    expect(result.answer).toBe('Due in 45 days.');
+  });
+
   it('handles grouped markers like [S1, S2]', () => {
     const result = checkCitations(
       'Terms apply [S1, S2].',

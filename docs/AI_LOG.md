@@ -90,3 +90,13 @@ Each entry: what it did, how it was caught, what changed.
     both sides (numbers and words still must match exactly, with tests proving a changed number
     is still rejected), tightening the quoting instruction, and adding one repair round that
     tells the model which quotes failed. The repaired answer is verified the same way.
+
+14. **"No verified answer" when every quote was verified.** After the hyphen fix, your
+    resume question still failed. I guessed at the cause (source labels like "1" instead of
+    "S1") and shipped a fix, which was wrong. The text-free diagnostics I added showed the real
+    picture: after the repair round, **every** quote was verified. The bug was downstream: the
+    source list was built only from markers found in the answer text, and Groq's model writes
+    markers like `【1】` rather than `[S1]`, so verified evidence was silently discarded and the
+    answer was labelled unverified. Lesson: measure before fixing; my first explanation was
+    plausible and still wrong. Fixed by normalising model marker styles and never dropping
+    verified evidence: unmarked verified quotes are still listed as sources.

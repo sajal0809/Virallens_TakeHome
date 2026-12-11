@@ -53,6 +53,18 @@ export function canonicalLabel(raw: string): string | null {
   return m ? `S${Number(m[1])}` : null;
 }
 
+/**
+ * Bring the citation-marker styles models produce to "[S1]": 【S1】 / 【1】 (gpt-oss),
+ * [^1] (footnote style), (S1), [source: S1].
+ */
+export function normalizeMarkers(text: string): string {
+  return text
+    .replace(/【\s*([^】]*?)\s*】/g, (_m, inner: string) => `[${inner.replace(/[†‡].*$/, '').trim()}]`)
+    .replace(/\[\^\s*(S?\d+)\s*\]/gi, '[$1]')
+    .replace(/\(\s*(S\d+(?:\s*,\s*S\d+)*)\s*\)/gi, '[$1]')
+    .replace(/\[\s*sources?\s*:?\s*(S?\d+(?:\s*,\s*S?\d+)*)\s*\]/gi, '[$1]');
+}
+
 /** How many leading characters of the (normalised) quote occur in the source. */
 function matchedPrefix(quote: string, content: string): number {
   const q = normalize(quote);
@@ -162,34 +174,47 @@ export function checkCitations(
 
   const numbers = new Map<string, number>();
   const citations: VerifiedCitation[] = [];
-  const rewritten = answer.replace(/\[\s*(S?\d+(?:\s*,\s*S?\d+)*)\s*\]/gi, (_m, group: string) => {
+  const addCitation = (label: string): number | undefined => {
+    const hit = verified.get(label);
+    if (!hit) return undefined;
+    let n = numbers.get(label);
+    if (n === undefined) {
+      n = numbers.size + 1;
+      numbers.set(label, n);
+      citations.push({
+        n,
+        chunkId: hit.source.chunkId,
+        documentId: hit.source.documentId,
+        title: hit.source.title,
+        version: hit.source.version,
+        page: pageOfQuote(hit.quote, hit.source),
+        section: hit.source.section,
+        quote: hit.quote,
+      });
+    }
+    return n;
+  };
+  const rewritten = normalizeMarkers(answer).replace(/\[\s*(S?\d+(?:\s*,\s*S?\d+)*)\s*\]/gi, (_m, group: string) => {
     const labels = group.split(',').map((l) => canonicalLabel(l) ?? l.trim().toUpperCase());
     const refs: number[] = [];
     for (const label of labels) {
-      const hit = verified.get(label);
-      if (!hit) continue;
-      let n = numbers.get(label);
-      if (n === undefined) {
-        n = numbers.size + 1;
-        numbers.set(label, n);
-        citations.push({
-          n,
-          chunkId: hit.source.chunkId,
-          documentId: hit.source.documentId,
-          title: hit.source.title,
-          version: hit.source.version,
-          page: pageOfQuote(hit.quote, hit.source),
-          section: hit.source.section,
-          quote: hit.quote,
-        });
-      }
-      if (!refs.includes(n)) refs.push(n);
+      const n = addCitation(label);
+      if (n !== undefined && !refs.includes(n)) refs.push(n);
     }
     return refs.map((n) => `[${n}]`).join('');
   });
 
+  // Verified evidence the answer text didn't mark is still shown, never silently discarded.
+  const unmarked: number[] = [];
+  for (const label of verified.keys()) {
+    if (!numbers.has(label)) unmarked.push(addCitation(label)!);
+  }
+  const withUnmarked = unmarked.length
+    ? `${rewritten.trimEnd()} ${unmarked.map((n) => `[${n}]`).join('')}`
+    : rewritten;
+
   return {
-    answer: rewritten.replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim(),
+    answer: withUnmarked.replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim(),
     citations,
     droppedCitations: dropped,
     diagnostics,
