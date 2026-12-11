@@ -43,6 +43,39 @@ describe('stripRepeatedLines', () => {
     const cleaned = stripRepeatedLines(pages);
     expect(cleaned.every((p) => p.length === 1 && p[0]!.startsWith('Body'))).toBe(true);
   });
+
+  // A 300-page data book lost its table header row and section headings this way:
+  // they repeat on every page, so they looked like running headers.
+  const H = 842;
+  const page = (n: number) => [
+    { text: `Section ${n}: Depot ${n} operations`, size: 14, y: H - 50 },
+    { text: `This section lists shipments for depot ${n}.`, size: 10, y: H - 72 },
+    { text: 'Month | Region | Shipments', size: 9, y: H - 100 },
+    { text: `Jan | Spain | ${n * 100}`, size: 9, y: H - 116 },
+    { text: `Feb | Italy | ${n * 90}`, size: 9, y: H - 133 },
+    { text: `Northwind Data Book | Page ${n} of 4`, size: 8, y: 20 },
+  ];
+
+  it("keeps a table header row, headings and mid-page lines that repeat on every page", () => {
+    const pages = [1, 2, 3, 4].map(page);
+    const cleaned = stripRepeatedLines(pages, [H, H, H, H]);
+    for (const lines of cleaned) {
+      const texts = lines.map((l) => l.text);
+      expect(texts).toContain('Month | Region | Shipments');
+      expect(texts.some((t) => t.startsWith('Section'))).toBe(true);
+      expect(texts.some((t) => t.startsWith('This section lists'))).toBe(true);
+      expect(texts.some((t) => t.includes('Data Book'))).toBe(false); // the footer still goes, even with a column gap
+    }
+  });
+
+  it('still removes a running header at the top edge', () => {
+    const pages = [1, 2, 3].map((n) => [
+      { text: `ACME Corp Confidential ${n}`, size: 8, y: H - 20 },
+      { text: `Body text number ${'x'.repeat(n)}`, size: 10, y: H / 2 },
+    ]);
+    const cleaned = stripRepeatedLines(pages, [H, H, H]);
+    expect(cleaned.every((p) => p.length === 1 && p[0]!.text.startsWith('Body'))).toBe(true);
+  });
 });
 
 describe('parsePlainText', () => {

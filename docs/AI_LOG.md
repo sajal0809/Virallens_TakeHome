@@ -100,3 +100,14 @@ Each entry: what it did, how it was caught, what changed.
     answer was labelled unverified. Lesson: measure before fixing; my first explanation was
     plausible and still wrong. Fixed by normalising model marker styles and never dropping
     verified evidence: unmarked verified quotes are still listed as sources.
+
+15. **A 300-page table report lost its column headers.** I wrote the running-header filter to
+    drop any line that repeats on more than half the pages (ignoring numbers), and every test
+    passed. Timing a generated 300-page data book showed the cost: each page repeats its
+    table's header row ("Month | Region | Shipments | …") and a section heading, so both were
+    stripped as "running headers", and all 301 chunks were rows of unlabelled numbers. Exactly
+    the "long PDFs full of tables" case from the brief. Fixed by only treating a repeated line
+    as a header/footer when it sits in the top or bottom 7.5% of the page, isn't heading-sized,
+    and isn't a table header followed by rows with the same number of cells. Now 450 of 450
+    chunks carry the header row, the footer is still removed, and the samples parse exactly as
+    before. Lesson: the unit test used a toy page; only a realistic long file exposed it.

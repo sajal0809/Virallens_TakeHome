@@ -99,6 +99,8 @@ export interface Line {
   text: string;
   /** Largest font size on the line; used to detect headings. */
   size: number;
+  /** Baseline height from the bottom of the page (PDF units), when known. */
+  y?: number;
 }
 
 export function buildLines(items: PositionedText[]): string[] {
@@ -138,7 +140,7 @@ export function buildLineObjects(items: PositionedText[]): Line[] {
         prevEnd = item.x + item.width;
         maxSize = Math.max(maxSize, item.size || 0);
       }
-      return { text: line.replace(/\s+/g, ' ').trim(), size: maxSize };
+      return { text: line.replace(/\s+/g, ' ').trim(), size: maxSize, y: row[0]!.y };
     })
     .filter((line) => line.text.length > 0);
 }
@@ -172,21 +174,46 @@ function mergeAdjacent(blocks: Block[]): Block[] {
   return out;
 }
 
+/** Share of the page height, at the top and at the bottom, where running headers and footers sit. */
+const EDGE = 0.075;
+
 /**
  * Remove running headers/footers: lines that repeat (ignoring digits) on more
  * than half of the pages, e.g. "Acme Corp — Confidential — Page 3 of 40".
+ *
+ * Repetition alone isn't enough: long reports also repeat a table's header row
+ * and section headings on every page, and those must stay (a table without its
+ * header row is a list of unlabelled numbers). So a repeated line is kept when it
+ * is a table header (a row followed by rows with the same number of cells), is
+ * heading-sized, or, where positions are known, sits away from the page's top
+ * and bottom edges.
  */
-export function stripRepeatedLines<T extends string | Line>(pages: T[][]): T[][] {
+export function stripRepeatedLines<T extends string | Line>(pages: T[][], pageHeights?: number[]): T[][] {
   if (pages.length < 3) return pages;
   const text = (l: T) => (typeof l === 'string' ? l : l.text);
   const key = (l: T) => text(l).replace(/\d+/g, '#').toLowerCase();
+  const cells = (t: string) => t.split(' | ').length;
   const counts = new Map<string, number>();
   for (const lines of pages) {
     for (const k of new Set(lines.map(key))) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   const threshold = pages.length * 0.5;
-  return pages.map((lines) =>
-    lines.filter((l) => (counts.get(key(l)) ?? 0) <= threshold || text(l).length > 120),
+  const sizes = pages.flat().flatMap((l) => (typeof l === 'string' ? [] : [l.size])).sort((a, b) => a - b);
+  const body = sizes[Math.floor(sizes.length / 2)] ?? 0;
+
+  return pages.map((lines, p) =>
+    lines.filter((l, i) => {
+      const t = text(l);
+      if ((counts.get(key(l)) ?? 0) <= threshold || t.length > 120) return true;
+      const next = lines[i + 1];
+      if (t.includes(' | ') && next && cells(text(next)) === cells(t)) return true; // a table's header row
+      if (typeof l !== 'string') {
+        if (body > 0 && l.size >= body * 1.18) return true; // a heading, not a running header
+        const height = pageHeights?.[p];
+        if (height && l.y !== undefined && l.y > height * EDGE && l.y < height * (1 - EDGE)) return true;
+      }
+      return false;
+    }),
   );
 }
 
@@ -213,8 +240,10 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
   }
 
   const pageLines: Line[][] = [];
+  const pageHeights: number[] = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
+    pageHeights.push(page.getViewport({ scale: 1 }).height);
     const content = await page.getTextContent();
     const items: PositionedText[] = [];
     for (const raw of content.items) {
@@ -249,7 +278,7 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
     );
   }
 
-  const cleaned = stripRepeatedLines(pageLines);
+  const cleaned = stripRepeatedLines(pageLines, pageHeights);
   // A scan with a stamp or code on every page: once the repeated line is removed, nothing is left.
   if (cleaned.every((lines) => lines.map((l) => l.text).join('').length < 20)) throw new ScannedPdfError(pdf.numPages);
   const isHeading = headingDetector(cleaned);
