@@ -1,6 +1,7 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { requireJsonForMutations } from './auth.js';
+import { config } from './config.js';
 import { usingBlob } from './storage.js';
 import { authRouter } from './routes/auth.js';
 import { chatRouter } from './routes/chat.js';
@@ -23,7 +24,9 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    // Reports which provider is configured (never the key) so a deploy can be verified.
+    const configured = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
+    res.json({ ok: true, provider: configured ? config.provider : 'missing' });
   });
   app.get('/api/config', (_req, res) => {
     res.json({ uploadMode: usingBlob() ? 'blob' : 'direct' });
