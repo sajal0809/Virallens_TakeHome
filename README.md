@@ -12,7 +12,9 @@ answer isn't in your documents, the app says so instead of guessing.
 
 Each **chat is its own workspace**, like a project in ChatGPT or Claude: you upload files into a chat, and
 answers in that chat come only from its files. Start a new chat for a different set of documents; chats
-can be renamed, and deleting a chat deletes its files.
+can be renamed, and deleting a chat deletes its files. Questions can be typed or **spoken** (🎤, using the
+browser's own speech recognition in Chrome, Edge and Safari); spoken words land in the box to check before
+asking.
 
 | User said | What the app does |
 |---|---|
@@ -102,6 +104,7 @@ npm test                                                 # parser, chunker, cita
 TEST_DATABASE_URL=postgres://... npm test                # + RLS isolation, versioning, deletion on real Postgres
 python3 e2e/run.py                                       # browser (API with DEV_LOGIN=1): two users, upload, ask, replace, delete
 python3 e2e/versions.py                                  # browser: a new version uploaded with the normal Upload button
+python3 e2e/voice.py                                     # browser: voice input, with a stand-in speech engine
 ```
 The database tests must use a role that is **not a superuser**, because superusers bypass RLS and would hide bugs.
 Sample documents (a 3-page report with tables and running headers, two policy versions, a Word contract,
@@ -197,7 +200,8 @@ and a note containing a prompt injection) are in `samples/`.
    improve its products.** That is acceptable for a demo with test documents and not acceptable for real
    users: production needs a paid tier with no-training terms (both providers offer one; switching is
    setting `OPENAI_API_KEY` or paying for Gemini, no code change), clear disclosure, or a self-hosted
-   model for the most sensitive customers. Groq's free tier answers first; its published free daily
+   model for the most sensitive customers. Voice input uses the browser's speech service (Google's, in
+   Chrome), so spoken questions leave the device too; the app says so while listening. Groq's free tier answers first; its published free daily
    limits are being reduced (reported 100 requests per model per day from 14 Dec 2026), after which more
    questions fall through to Gemini. The free tiers also have low per-minute limits. The app uses
    Flash-Lite (higher free limit), switches to a second model on a 429 (quotas are per model), then

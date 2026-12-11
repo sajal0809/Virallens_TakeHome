@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api, type Citation, type DocumentItem, type Message } from '@/lib/api';
+import { useSpeechInput } from '@/lib/speech';
 
 interface Props {
   conversationId: string | null;
@@ -31,6 +32,7 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const readyDocs = documents.filter((d) => d.status === 'ready');
+  const voice = useSpeechInput(setInput);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -39,6 +41,7 @@ export function ChatView({
   async function ask(question: string) {
     const q = question.trim();
     if (!q || asking) return;
+    voice.stop();
     setAsking(true);
     setError(null);
     const optimistic: Message = {
@@ -115,6 +118,7 @@ export function ChatView({
             </div>
           )}
           {error && <p className="mb-2 text-sm text-red-700">{error}</p>}
+          {voice.error && <p className="mb-2 text-sm text-red-700">{voice.error}</p>}
           <div className="flex gap-2 items-end">
             <textarea
               value={input}
@@ -131,6 +135,23 @@ export function ChatView({
               disabled={readyDocs.length === 0}
               className="flex-1 resize-none rounded-xl border border-stone-300 bg-white px-4 py-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:bg-stone-50 max-h-40"
             />
+            {voice.supported && (
+              <button
+                type="button"
+                onClick={() => (voice.listening ? voice.stop() : voice.start(input))}
+                disabled={asking || readyDocs.length === 0}
+                aria-label={voice.listening ? 'Stop voice input' : 'Ask by voice'}
+                aria-pressed={voice.listening}
+                title={voice.listening ? 'Stop listening' : 'Ask by voice'}
+                className={`rounded-xl border px-3.5 py-3 disabled:opacity-50 ${
+                  voice.listening
+                    ? 'border-red-300 bg-red-50 text-red-700 animate-pulse'
+                    : 'border-stone-300 bg-white text-stone-600 hover:border-accent hover:text-accent'
+                }`}
+              >
+                <MicIcon />
+              </button>
+            )}
             <button
               disabled={asking || !input.trim() || readyDocs.length === 0}
               className="rounded-xl bg-accent text-white px-5 py-3 font-medium hover:bg-teal-800 disabled:opacity-50"
@@ -139,11 +160,23 @@ export function ChatView({
             </button>
           </div>
           <p className="text-[11px] text-stone-400 mt-2">
-            Answers come only from this chat's files and every claim is linked to a quoted passage. Check the sources before you rely on an answer.
+            {voice.listening
+              ? "Listening… speak your question, check the text, then press Ask. Your browser's speech service turns your voice into text."
+              : "Answers come only from this chat's files and every claim is linked to a quoted passage. Check the sources before you rely on an answer."}
           </p>
         </form>
       </div>
     </div>
+  );
+}
+
+function MicIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <path d="M12 17v5" />
+    </svg>
   );
 }
 
