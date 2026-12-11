@@ -1,4 +1,3 @@
-import OpenAI from 'openai';
 import { config } from './config.js';
 import type { SourceChunk } from './citations.js';
 
@@ -11,10 +10,65 @@ import * as fake from './llm-fake.js';
 const useFake = process.env.FAKE_LLM === '1';
 if (useFake && config.isProduction) throw new Error('FAKE_LLM must never be enabled in production');
 
-let client: OpenAI | undefined;
-function openai(): OpenAI {
-  client ??= new OpenAI({ apiKey: config.openaiApiKey, maxRetries: 3, timeout: 90_000 });
-  return client;
+// ---------------------------------------------------------------------------
+// Minimal OpenAI REST client. We call two endpoints with fetch instead of using
+// the SDK: Vercel's TypeScript check resolved the SDK's types from its own build
+// tooling (a different version) and failed the build. Fewer moving parts, too.
+// ---------------------------------------------------------------------------
+
+const OPENAI_BASE = 'https://api.openai.com/v1';
+const MAX_ATTEMPTS = 4;
+
+export class LlmError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function openaiPost<T>(path: string, body: unknown): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(`${OPENAI_BASE}${path}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${config.openaiApiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (res.ok) return (await res.json()) as T;
+      // Error bodies describe the request problem; they never contain our document text.
+      const detail = ((await res.json().catch(() => null)) as { error?: { message?: string } } | null)?.error?.message;
+      const error = new LlmError(`OpenAI ${path} failed (${res.status}): ${detail ?? res.statusText}`, res.status);
+      if (res.status !== 429 && res.status < 500) throw error; // not retryable
+      lastError = error;
+    } catch (err) {
+      if (err instanceof LlmError && err.status !== 429 && err.status < 500) throw err;
+      lastError = err;
+    }
+    if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+  }
+  throw lastError instanceof Error ? lastError : new Error('OpenAI request failed');
+}
+
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+interface ChatResponse {
+  choices: { message: { content: string | null; refusal?: string | null } }[];
+}
+
+async function chat(body: {
+  messages: ChatMessage[];
+  max_completion_tokens: number;
+  response_format?: unknown;
+}): Promise<string | null> {
+  const res = await openaiPost<ChatResponse>('/chat/completions', { model: config.chatModel, ...body });
+  return res.choices[0]?.message.content ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -28,7 +82,7 @@ export async function embed(texts: string[]): Promise<number[][]> {
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += EMBED_BATCH) {
     const batch = texts.slice(i, i + EMBED_BATCH).map((t) => t.slice(0, 24_000));
-    const res = await openai().embeddings.create({
+    const res = await openaiPost<{ data: { index: number; embedding: number[] }[] }>('/embeddings', {
       model: config.embeddingModel,
       input: batch,
       dimensions: config.embeddingDimensions,
@@ -111,8 +165,7 @@ export async function answerQuestion(
   history: { role: 'user' | 'assistant'; content: string }[],
 ): Promise<ModelAnswer> {
   if (useFake) return fake.answer(question, sources);
-  const res = await openai().chat.completions.create({
-    model: config.chatModel,
+  const raw = await chat({
     messages: [
       { role: 'system', content: ANSWER_SYSTEM_PROMPT },
       ...history.slice(-6),
@@ -127,7 +180,6 @@ export async function answerQuestion(
     },
     max_completion_tokens: 4000,
   });
-  const raw = res.choices[0]?.message.content;
   if (!raw) throw new Error('Empty response from model');
   return JSON.parse(raw) as ModelAnswer;
 }
@@ -141,8 +193,7 @@ export async function standaloneQuery(
   history: { role: 'user' | 'assistant'; content: string }[],
 ): Promise<string> {
   if (history.length === 0 || useFake) return question;
-  const res = await openai().chat.completions.create({
-    model: config.chatModel,
+  const rewritten = await chat({
     messages: [
       {
         role: 'system',
@@ -155,7 +206,7 @@ export async function standaloneQuery(
     ],
     max_completion_tokens: 200,
   });
-  return res.choices[0]?.message.content?.trim() || question;
+  return rewritten?.trim() || question;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,8 +232,7 @@ const BRIEF_SCHEMA = {
 
 export async function briefDocument(title: string, excerpt: string): Promise<DocumentBrief> {
   if (useFake) return fake.brief(excerpt);
-  const res = await openai().chat.completions.create({
-    model: config.chatModel,
+  const raw = await chat({
     messages: [
       {
         role: 'system',
@@ -201,7 +251,6 @@ export async function briefDocument(title: string, excerpt: string): Promise<Doc
     },
     max_completion_tokens: 2000,
   });
-  const raw = res.choices[0]?.message.content;
   if (!raw) throw new Error('Empty response from model');
   return JSON.parse(raw) as DocumentBrief;
 }

@@ -51,3 +51,16 @@ Each entry: what it did, how it was caught, what changed.
    imported `createApp` from another file. Vercel's detector looks for a file that imports
    `express` *itself*, so the build failed with "No entrypoint found which imports express".
    Caught by the first real deployment's build log; fixed by importing express in the entry.
+
+9. **Builds passed locally, failed on Vercel.** Every local check passed, including a clean
+   isolated install, but Vercel's TypeScript step resolved the `openai` SDK's types from its
+   own build tooling (`/vercel/build/node_modules/openai`) and failed with "Cannot use
+   namespace 'OpenAI' as a type". Caught by reading the deployment's build log through the
+   Vercel API. Fixed by dropping the SDK and calling the two endpoints we use with `fetch`
+   (with retries/timeouts), plus tests for request shape and retry behaviour.
+
+10. **Checked the wrong website.** After deploying, I verified `virallens-docchat.vercel.app`,
+    got `{"ok":true}` from `/api/health`, and nearly reported success. That name belonged to
+    someone else's project; ours had been given `virallens-docchat-hazel.vercel.app`. Caught
+    because a second endpoint returned a JSON shape this codebase never produces. Lesson: read
+    the assigned domain from the platform, never assume it from the project name.
