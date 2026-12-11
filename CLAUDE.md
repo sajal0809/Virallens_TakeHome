@@ -23,7 +23,8 @@ Answers must be grounded in the user's own documents, with citations they can ch
 2. **Privacy.** All user-data queries go through `withUser(userId, ...)` in `db.ts`, which sets
    `app.user_id` for the transaction; Postgres RLS is FORCED on every user table. Always also
    filter by `user_id` explicitly (defence in depth). Never log document text, questions or answers.
-   Blob pathnames must pass `isOwnPathname()`.
+   Blob pathnames must pass `isOwnPathname()`. Files belong to a chat (`documents.conversation_id`):
+   retrieval, version checks and merges stay inside one chat; deleting a chat deletes its files.
 3. **Versions.** Retrieval only ever sees `documents.is_current AND status = 'ready'`. A new
    version is promoted only after it is fully ingested, and promotion deletes older versions'
    chunks in the same transaction. A plain upload that looks like a new version (`versions.ts`:

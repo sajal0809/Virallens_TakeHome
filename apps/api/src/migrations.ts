@@ -187,4 +187,30 @@ alter table documents add column likely_version_of uuid;
 alter table documents add column keep_separate boolean not null default false;
 `,
   },
+  {
+    name: '004_files_belong_to_chats.sql',
+    sql: String.raw`
+-- Each chat is its own workspace: files are uploaded into a chat and answers in
+-- that chat come only from its files. Deleting a chat deletes its files.
+alter table documents add column conversation_id uuid references conversations (id) on delete cascade;
+
+-- Documents uploaded before this were shared by all of a user's chats: move each
+-- user's into one new chat. Migrations run as the table owner, so lift FORCE RLS
+-- for this one statement and put it straight back.
+alter table conversations no force row level security;
+alter table documents     no force row level security;
+with created as (
+  insert into conversations (user_id, title)
+  select distinct user_id, 'Earlier documents' from documents where conversation_id is null
+  returning id, user_id
+)
+update documents d set conversation_id = created.id
+  from created where created.user_id = d.user_id and d.conversation_id is null;
+alter table conversations force row level security;
+alter table documents     force row level security;
+
+alter table documents alter column conversation_id set not null;
+create index documents_conversation_idx on documents (conversation_id, created_at desc);
+`,
+  },
 ];

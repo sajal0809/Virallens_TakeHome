@@ -60,20 +60,37 @@ run('database behaviour', () => {
     await db?.getPool().end();
   });
 
+  const chats = new Map<string, string>();
+  async function newChat(userId: string, title = 'Test chat') {
+    return db.withUser(userId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'insert into conversations (user_id, title) values ($1, $2) returning id',
+        [userId, title],
+      );
+      return rows[0]!.id;
+    });
+  }
+  async function defaultChat(userId: string) {
+    if (!chats.has(userId)) chats.set(userId, await newChat(userId));
+    return chats.get(userId)!;
+  }
+
   async function upload(
     userId: string,
     text: string,
     familyId?: string,
     version = 1,
     names: { title: string; fileName: string } = { title: 'Fee schedule', fileName: 'fees.txt' },
+    chat?: string,
   ) {
+    const conversationId = chat ?? (await defaultChat(userId));
     const pathname = `${storage.userPrefix(userId)}${Math.random().toString(36).slice(2)}.txt`;
     await storage.writeLocalFile(pathname, new TextEncoder().encode(text));
     const id = await db.withUser(userId, async (c) => {
       const { rows } = await c.query<{ id: string }>(
-        `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname)
-         values ($1, coalesce($2, gen_random_uuid()), $3, $5, $6, 'text/plain', 10, $4) returning id`,
-        [userId, familyId ?? null, version, pathname, names.title, names.fileName],
+        `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname, conversation_id)
+         values ($1, coalesce($2, gen_random_uuid()), $3, $5, $6, 'text/plain', 10, $4, $7) returning id`,
+        [userId, familyId ?? null, version, pathname, names.title, names.fileName, conversationId],
       );
       return rows[0]!.id;
     });
@@ -230,5 +247,33 @@ run('database behaviour', () => {
     expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, mine, bobsFamily))).toBe('not_found');
     expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, mine, myFamily))).toBe('conflict');
     expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, bobsDoc, myFamily))).toBe('not_found');
+  });
+
+  it('answers in a chat come only from that chat\'s files', async () => {
+    const user = '00000000-0000-4000-8000-0000000000d1';
+    await admin.query(`insert into users (id, email, password_hash) values ($1, 'd@x.test', 'x')`, [user]);
+    const chatA = await newChat(user, 'Contracts');
+    const chatB = await newChat(user, 'Policies');
+    const inA = await upload(user, 'The warehouse lease in Lyon runs until 2029 and costs EUR 40,000 per year.', undefined, 1, { title: 'lease', fileName: 'lease.txt' }, chatA);
+    const inB = await upload(user, 'Employees may claim a hotel up to EUR 180 per night when travelling.', undefined, 1, { title: 'travel', fileName: 'travel.txt' }, chatB);
+    const q = 'hotel per night lease Lyon';
+    const searchIn = (conversationId: string) =>
+      db.withUser(user, (c) => retrieval.retrieve(c, user, q, fakeEmbedding(q), { conversationId }));
+    expect((await searchIn(chatA)).sources.map((s) => s.documentId)).toEqual([inA]);
+    expect((await searchIn(chatB)).sources.map((s) => s.documentId)).toEqual([inB]);
+
+    // A file with the same text in another chat is not offered as a version of it.
+    const copy = await upload(user, 'The warehouse lease in Lyon runs until 2029 and costs EUR 40,000 per year.', undefined, 1, { title: 'lease', fileName: 'lease.txt' }, chatB);
+    const flag = await db.withUser(user, (c) => c.query('select likely_version_of from documents where id = $1', [copy]));
+    expect(flag.rows[0].likely_version_of).toBeNull();
+    const familyA = (await db.withUser(user, (c) => c.query('select family_id from documents where id = $1', [inA]))).rows[0].family_id;
+    expect(await db.withUser(user, (c) => ingest.mergeIntoFamily(c, user, copy, familyA))).toBe('not_found');
+
+    // Deleting a chat takes its files with it (the route also deletes the stored files).
+    await db.withUser(user, (c) => c.query('delete from conversations where id = $1', [chatA]));
+    const left = await db.withUser(user, (c) => c.query('select id from documents where user_id = $1', [user]));
+    expect(left.rows.map((r) => r.id).sort()).toEqual([inB, copy].sort());
+    const chunks = await db.withUser(user, (c) => c.query('select count(*)::int as n from chunks where document_id = $1', [inA]));
+    expect(chunks.rows[0].n).toBe(0);
   });
 });

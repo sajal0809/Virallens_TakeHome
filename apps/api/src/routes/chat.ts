@@ -5,6 +5,7 @@ import { checkCitations, type SourceChunk } from '../citations.js';
 import { withUser } from '../db.js';
 import { answerQuestion, embed, repairAnswer, standaloneQuery } from '../llm.js';
 import { retrieve } from '../retrieve.js';
+import { deleteFiles } from '../storage.js';
 
 export const chatRouter = Router();
 chatRouter.use(requireUser);
@@ -29,7 +30,8 @@ interface StoredCitation {
   text: string;
 }
 
-const NOT_FOUND_NO_DOCS = "You don't have any processed documents yet. Upload a document and I'll answer from it.";
+const NOT_FOUND_NO_DOCS =
+  "This chat doesn't have any processed files yet. Upload a file to this chat and I'll answer from it.";
 const UNVERIFIED =
   "I couldn't find an answer I can back up with an exact quote from your documents, so I won't guess. " +
   'These are the most relevant passages I found. Please check them directly:';
@@ -64,10 +66,14 @@ chatRouter.post('/chat', async (req, res) => {
           )
         ).rows
       : [];
-    const { rows } = await db.query<{ n: number }>(
-      `select count(*)::int as n from documents where user_id = $1 and is_current and status = 'ready'`,
-      [user.id],
-    );
+    // Answers come only from this chat's files; a chat that doesn't exist yet has none.
+    const { rows } = conversationId
+      ? await db.query<{ n: number }>(
+          `select count(*)::int as n from documents
+            where user_id = $1 and conversation_id = $2 and is_current and status = 'ready'`,
+          [user.id, conversationId],
+        )
+      : { rows: [{ n: 0 }] };
     return { history, readyDocuments: rows[0]?.n ?? 0 };
   });
   if (!context) {
@@ -86,7 +92,7 @@ chatRouter.post('/chat', async (req, res) => {
     const searchQuery = await standaloneQuery(question, context.history);
     const [queryEmbedding] = await embed([searchQuery], 'query');
     const { sources } = await withUser(user.id, (db) =>
-      retrieve(db, user.id, searchQuery, queryEmbedding!, { documentIds, limit: 10 }),
+      retrieve(db, user.id, searchQuery, queryEmbedding!, { documentIds, conversationId, limit: 10 }),
     );
 
     if (sources.length === 0) {
@@ -141,7 +147,16 @@ chatRouter.post('/chat', async (req, res) => {
       );
       convId = rows[0]!.id;
     } else {
-      await db.query('update conversations set updated_at = now() where id = $1', [convId]);
+      // A chat created by uploading a file is called "New chat" until its first question.
+      await db.query(
+        `update conversations
+            set updated_at = now(),
+                title = case when title = 'New chat'
+                              and not exists (select 1 from messages where conversation_id = $1)
+                             then $2 else title end
+          where id = $1`,
+        [convId, question.slice(0, 80)],
+      );
     }
     await db.query(
       `insert into messages (conversation_id, user_id, role, content, status) values ($1, $2, 'user', $3, 'answered')`,
@@ -190,12 +205,58 @@ function stripMarkers(text: string) {
 // Conversations
 // ---------------------------------------------------------------------------
 
+const titleSchema = z.object({ title: z.string().trim().min(1).max(80) });
+
+chatRouter.post('/conversations', async (req, res) => {
+  const user = userOf(req);
+  const body = z.object({ title: z.string().trim().min(1).max(80).optional() }).safeParse(req.body ?? {});
+  if (!body.success) {
+    res.status(400).json({ error: 'Invalid title' });
+    return;
+  }
+  const conversation = await withUser(user.id, async (db) => {
+    const { rows } = await db.query(
+      `insert into conversations (user_id, title) values ($1, $2)
+       returning id, title, updated_at as "updatedAt"`,
+      [user.id, body.data.title ?? 'New chat'],
+    );
+    return rows[0];
+  });
+  res.status(201).json({ conversation });
+});
+
+chatRouter.patch('/conversations/:id', async (req, res) => {
+  const user = userOf(req);
+  const id = z.string().uuid().safeParse(req.params.id);
+  const body = titleSchema.safeParse(req.body);
+  if (!id.success || !body.success) {
+    res.status(400).json({ error: 'Give the chat a name of 1 to 80 characters.' });
+    return;
+  }
+  const conversation = await withUser(user.id, async (db) => {
+    const { rows } = await db.query(
+      `update conversations set title = $3 where id = $1 and user_id = $2
+       returning id, title, updated_at as "updatedAt"`,
+      [id.data, user.id, body.data.title],
+    );
+    return rows[0];
+  });
+  if (!conversation) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  res.json({ conversation });
+});
+
 chatRouter.get('/conversations', async (req, res) => {
   const user = userOf(req);
   const conversations = await withUser(user.id, async (db) => {
     const { rows } = await db.query(
-      `select id, title, updated_at as "updatedAt" from conversations
-        where user_id = $1 order by updated_at desc limit 100`,
+      `select c.id, c.title, c.updated_at as "updatedAt",
+              (select count(*)::int from documents d
+                where d.conversation_id = c.id and d.user_id = $1 and d.is_current) as "fileCount"
+         from conversations c
+        where c.user_id = $1 order by c.updated_at desc limit 100`,
       [user.id],
     );
     return rows;
@@ -237,8 +298,32 @@ chatRouter.delete('/conversations/:id', async (req, res) => {
     res.status(404).json({ error: 'Not found' });
     return;
   }
-  await withUser(user.id, (db) =>
-    db.query('delete from conversations where id = $1 and user_id = $2', [id.data, user.id]),
-  );
+  // The chat's files go with it: rows, chunks (cascade) and stored files. Files are
+  // deleted inside the transaction, so if storage fails nothing is deleted.
+  let found: boolean;
+  try {
+    found = await withUser(user.id, async (db) => {
+      const { rowCount } = await db.query('select 1 from conversations where id = $1 and user_id = $2 for update', [
+        id.data,
+        user.id,
+      ]);
+      if (!rowCount) return false;
+      const { rows } = await db.query<{ blob_pathname: string }>(
+        'delete from documents where conversation_id = $1 and user_id = $2 returning blob_pathname',
+        [id.data, user.id],
+      );
+      await deleteFiles(rows.map((r) => r.blob_pathname));
+      await db.query('delete from conversations where id = $1 and user_id = $2', [id.data, user.id]);
+      return true;
+    });
+  } catch (err) {
+    console.error('chat delete failed', { error: err instanceof Error ? err.message : String(err) });
+    res.status(502).json({ error: 'Deleting failed and nothing was removed. Please try again.' });
+    return;
+  }
+  if (!found) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
   res.json({ ok: true });
 });

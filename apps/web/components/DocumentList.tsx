@@ -23,14 +23,18 @@ interface VersionQuestion {
 
 interface Props {
   user: User;
+  /** Title of the open chat, or null for a new chat that doesn't exist yet. */
+  chatTitle: string | null;
   documents: DocumentItem[] | null;
+  /** The open chat's id, creating the chat first if it's new. */
+  ensureConversation: () => Promise<string>;
   scope: DocumentItem | null;
   onScope: (doc: DocumentItem | null) => void;
   onChanged: () => Promise<void>;
   onDeleted: () => Promise<void>;
 }
 
-export function DocumentList({ user, documents, scope, onScope, onChanged, onDeleted }: Props) {
+export function DocumentList({ user, chatTitle, documents, ensureConversation, scope, onScope, onChanged, onDeleted }: Props) {
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [dragging, setDragging] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -42,6 +46,15 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
   }
 
   async function startUploads(files: File[], replacesFamilyId?: string, keepSeparate?: boolean) {
+    if (files.length === 0) return;
+    let conversationId: string;
+    try {
+      conversationId = await ensureConversation();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not start a chat for this file';
+      setUploads((list) => [...list, ...files.map((f) => ({ key: `${f.name}-${Math.random()}`, name: f.name, stage: 'failed' as const, progress: 0, error: message }))]);
+      return;
+    }
     for (const file of files) {
       const key = `${file.name}-${Date.now()}-${Math.random()}`;
       const invalid = validateFile(file);
@@ -62,6 +75,7 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
       void (async () => {
         try {
           await uploadDocument(file, user, {
+            conversationId,
             replacesFamilyId,
             keepSeparate,
             onProgress: (pct) => {
@@ -84,7 +98,7 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
   return (
     <section className="px-4 py-4">
       <div className="flex items-center justify-between mb-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-stone-500">Documents</h2>
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-stone-500">Files in this chat</h2>
         <button onClick={() => fileInput.current?.click()} className="text-sm text-accent font-medium hover:underline">
           Upload
         </button>
@@ -209,7 +223,11 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
       <ul className="mt-3 space-y-1.5">
         {documents === null && <li className="text-sm text-stone-400">Loading…</li>}
         {documents?.length === 0 && uploads.length === 0 && (
-          <li className="text-sm text-stone-400">No documents yet. Upload one to start asking questions.</li>
+          <li className="text-sm text-stone-400">
+            {chatTitle
+              ? 'No files in this chat yet. Answers here come only from files you upload to this chat.'
+              : 'Upload files to start a new chat. Answers in a chat come only from its own files.'}
+          </li>
         )}
         {documents?.map((doc) => (
           <DocumentRow

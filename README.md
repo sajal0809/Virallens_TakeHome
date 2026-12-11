@@ -10,6 +10,10 @@ answer isn't in your documents, the app says so instead of guessing.
 
 ## What it does, mapped to what users told us
 
+Each **chat is its own workspace**, like a project in ChatGPT or Claude: you upload files into a chat, and
+answers in that chat come only from its files. Start a new chat for a different set of documents; chats
+can be renamed, and deleting a chat deletes its files.
+
 | User said | What the app does |
 |---|---|
 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | The model must attach a **verbatim quote** to every source it cites. The server checks each quote against the stored text and **drops any citation it can't find**. If no citation survives, the user sees "No verified answer" and the raw passages, never a confident-sounding guess. Citations show document, version and the **exact page the quote is on**, with a link that opens the original at that page. |
@@ -17,7 +21,7 @@ answer isn't in your documents, the app says so instead of guessing.
 | "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. People don't always use that button, so a normal upload is checked too: a file whose **name** matches an existing document ("travel-policy-v2.pdf" vs "travel policy v1") gets a prompt *before* uploading, "looks like a newer version of travel policy v1: Replace it, or keep both?", and a file whose **text** mostly matches one (under any name) gets the same choice on the document once it's processed. |
 | "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. Scanned pages without a text layer are flagged instead of silently ignored. |
 | "Half my documents were written by other people. I don't always know what's in them." | Every upload gets a short **"What's in it"** overview and suggested questions. Document text is treated as untrusted data. If a document contains text that tries to instruct an AI ("ignore previous instructions…"), the app flags it, and the answering prompt never follows it. |
-| "When I delete something, I expect it to be gone." | Deleting removes **all versions**, all chunks and embeddings, and the stored files. Chat answers that quoted the document are **redacted** by a database trigger. The file deletion runs *inside* the database transaction, so if storage fails, nothing is deleted and the user can retry, rather than being told "deleted" while a copy remains. |
+| "When I delete something, I expect it to be gone." | Deleting a chat deletes **its files** the same way. Deleting a document removes **all versions**, all chunks and embeddings, and the stored files. Chat answers that quoted the document are **redacted** by a database trigger. The file deletion runs *inside* the database transaction, so if storage fails, nothing is deleted and the user can retry, rather than being told "deleted" while a copy remains. |
 
 ## How it works
 
@@ -46,7 +50,7 @@ Browser ──▶ Next.js (apps/web) ──/api/* proxy──▶ Express (apps/a
 
 **Question → answer**
 1. Follow-ups are rewritten into standalone queries ("what about the second one?" → a full query).
-2. **Hybrid retrieval** over the user's current documents: exact cosine similarity + Postgres full-text
+2. **Hybrid retrieval** over the current documents of the open chat: exact cosine similarity + Postgres full-text
    search, merged with Reciprocal Rank Fusion; top 10 chunks.
 3. The model answers with **structured output**: `status` (answered / partial / not_found), the answer with
    `[S#]` markers, and a quote for each source.
@@ -150,6 +154,11 @@ and a note containing a prompt injection) are in `samples/`.
   guess would silently stop a document you meant to keep from being searched. Until the user answers the
   after-processing question, both are searched, and every source the model sees carries its upload date
   so that if they disagree the answer says which is newer.
+- **Files belong to a chat.** A user with a contracts chat and a policies chat should never get an answer
+  mixing the two, and "which files is this answer using?" has one obvious answer: the ones listed beside
+  it. The cost is that a file used in two chats has to be uploaded twice. A shared library that chats can
+  attach from is the natural next step. Documents uploaded before this change were moved into one chat
+  per user, "Earlier documents" (migration 004).
 - **Redact, don't delete, chat history on document deletion.** The question stays so the conversation
   still makes sense; the answer text and quotes are removed.
 

@@ -74,6 +74,8 @@ const createSchema = z.object({
   fileName: z.string().min(1).max(300),
   mimeType: z.enum(ALLOWED_MIME_TYPES),
   sizeBytes: z.number().int().positive().max(config.maxUploadBytes),
+  /** The chat this file is uploaded into; answers in that chat come only from its files. */
+  conversationId: z.string().uuid(),
   /** Set to upload a new version of an existing document. */
   replacesFamilyId: z.string().uuid().optional(),
   /** The user was told this looks like another document's new version and chose to keep both. */
@@ -94,16 +96,22 @@ documentsRouter.post('/documents', async (req, res) => {
   }
 
   const created = await withUser(user.id, async (db) => {
+    const { rowCount: ownsChat } = await db.query('select 1 from conversations where id = $1 and user_id = $2', [
+      input.conversationId,
+      user.id,
+    ]);
+    if (!ownsChat) return null;
     let familyId: string | null = null;
     let version = 1;
     let title = input.title;
     if (input.replacesFamilyId) {
       // A new version keeps the document's existing title, whatever the new file is called.
+      // It must be a document in the same chat.
       const { rows } = await db.query<{ max: number | null; title: string | null }>(
         `select max(version) as max,
                 (array_agg(title order by is_current desc, version desc))[1] as title
-           from documents where family_id = $1 and user_id = $2`,
-        [input.replacesFamilyId, user.id],
+           from documents where family_id = $1 and user_id = $2 and conversation_id = $3`,
+        [input.replacesFamilyId, user.id, input.conversationId],
       );
       if (rows[0]?.max == null) return null;
       familyId = input.replacesFamilyId;
@@ -111,15 +119,26 @@ documentsRouter.post('/documents', async (req, res) => {
       title = familyTitle(rows[0].title ?? title);
     }
     const { rows } = await db.query<{ id: string }>(
-      `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname, keep_separate)
-       values ($1, coalesce($2, gen_random_uuid()), $3, $4, $5, $6, $7, $8, $9)
+      `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname, keep_separate, conversation_id)
+       values ($1, coalesce($2, gen_random_uuid()), $3, $4, $5, $6, $7, $8, $9, $10)
        returning id`,
-      [user.id, familyId, version, title, input.fileName, input.mimeType, input.sizeBytes, input.pathname, input.keepSeparate ?? false],
+      [
+        user.id,
+        familyId,
+        version,
+        title,
+        input.fileName,
+        input.mimeType,
+        input.sizeBytes,
+        input.pathname,
+        input.keepSeparate ?? false,
+        input.conversationId,
+      ],
     );
     return rows[0]?.id ?? null;
   });
   if (!created) {
-    res.status(404).json({ error: 'The document you are replacing no longer exists' });
+    res.status(404).json({ error: 'This chat, or the document you are replacing, no longer exists' });
     return;
   }
 
@@ -202,15 +221,20 @@ documentsRouter.post('/documents/:id/keep-separate', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Listing: one entry per document family (its current version, or the newest
+// Listing: one chat's files, one entry per document family (its current version, or the newest
 // version if none is current yet), with the family's version history.
 // ---------------------------------------------------------------------------
 documentsRouter.get('/documents', async (req, res) => {
   const user = userOf(req);
+  const conversationId = z.string().uuid().safeParse(req.query.conversationId);
+  if (!conversationId.success) {
+    res.status(400).json({ error: 'conversationId is required' });
+    return;
+  }
   const rows = await withUser(user.id, async (db) => {
     const { rows } = await db.query(
-      `select ${DOCUMENT_COLUMNS} from documents where user_id = $1 order by created_at desc`,
-      [user.id],
+      `select ${DOCUMENT_COLUMNS} from documents where user_id = $1 and conversation_id = $2 order by created_at desc`,
+      [user.id, conversationId.data],
     );
     return rows as Record<string, unknown>[];
   });

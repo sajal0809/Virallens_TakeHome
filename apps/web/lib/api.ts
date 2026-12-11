@@ -63,6 +63,8 @@ export interface Conversation {
   id: string;
   title: string;
   updatedAt: string;
+  /** Files (current versions) uploaded into this chat. */
+  fileCount: number;
 }
 
 export class ApiError extends Error {

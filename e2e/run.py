@@ -88,6 +88,37 @@ with sync_playwright() as p:
     a = ask('What was the operating margin in Q3?')
     check('deleted content no longer answerable', '9.4%' not in a, a.replace('\n',' | ')[:200])
 
+    # Chats are separate workspaces: a new chat has none of the first chat's files
+    first_chat = page.request.get(BASE + '/api/conversations').json()['conversations'][0]
+    check('first chat is named after its first question', 'operating margin' in first_chat['title'].lower(), first_chat['title'])
+    page.click('button:has-text("New chat")')
+    page.wait_for_selector('text=Upload files to start a new chat')
+    check('a new chat starts with no files', page.locator('textarea').is_disabled() and page.locator('aside li span.rounded.border').count() == 0)
+    page.set_input_files('input[type=file][multiple]', [S+'acme-freight-msa.docx'])
+    page.wait_for_function("[...document.querySelectorAll('aside li span.rounded.border')].some(e => e.textContent==='Ready')", timeout=60000)
+    a = ask('What is the hotel limit per night?')
+    check("a chat can't see another chat's files", 'EUR 180' not in a and 'EUR 150' not in a, a.replace('\n',' | ')[:200])
+    a = ask('What are the payment terms?')
+    check('the second chat answers from its own file', 'acme freight msa' in a and 'northwind' not in a.lower(), a.replace('\n',' | ')[:200])
+    second = [c for c in page.request.get(BASE + '/api/conversations').json()['conversations'] if c['id'] != first_chat['id']][0]
+
+    # Rename the second chat
+    row = page.locator('aside li.group', has_text=second['title']).first
+    row.hover(); row.locator('[aria-label^="Rename chat"]').click()
+    page.fill('input[aria-label="Chat name"]', 'Acme contract'); page.keyboard.press('Enter')
+    page.wait_for_selector('aside li.group:has-text("Acme contract")')
+    check('chat renamed', page.locator('main >> text=Acme contract').count() > 0)
+    page.screenshot(path=shots+'07-two-chats.png')
+
+    # Deleting a chat deletes its files
+    msa_href = page.locator('main a[href*="/api/documents/"]').last.get_attribute('href')
+    row = page.locator('aside li.group', has_text='Acme contract').first
+    row.hover(); row.locator('[aria-label^="Delete chat"]').click()
+    row.locator('button:has-text("Delete chat")').click()
+    page.wait_for_function("![...document.querySelectorAll('aside li.group')].some(e => e.textContent.includes('Acme contract'))", timeout=20000)
+    r = page.request.get(BASE + msa_href.split('#')[0])
+    check("deleting a chat deletes its files", r.status == 404, str(r.status))
+
     # Second user sees nothing and can't fetch first user's file
     ctx2 = b.new_context(viewport={'width': 1360, 'height': 860}); p2 = ctx2.new_page()
     p2.goto(BASE + '/login')
@@ -95,14 +126,17 @@ with sync_playwright() as p:
     p2.goto(BASE + '/'); p2.wait_for_selector('text=Start by uploading a document')
     r = p2.request.get(BASE + doc_path)
     check("other user's file returns 404", r.status == 404, str(r.status))
-    r = p2.request.get(BASE + '/api/documents')
+    r = p2.request.get(BASE + '/api/documents?conversationId=' + first_chat['id'])
     check("other user's document list is empty", r.json()['documents'] == [], r.text()[:100])
-    r = p2.request.post(BASE + '/api/documents', data=json.dumps({'pathname': 'users/someone-else/x.pdf','title':'x','fileName':'x.pdf','mimeType':'application/pdf','sizeBytes':10}), headers={'Content-Type':'application/json'})
+    r = p2.request.get(BASE + '/api/conversations/' + first_chat['id'])
+    check("other user's chat returns 404", r.status == 404, str(r.status))
+    own_chat = p2.request.post(BASE + '/api/conversations', data='{}', headers={'Content-Type':'application/json'}).json()['conversation']['id']
+    r = p2.request.post(BASE + '/api/documents', data=json.dumps({'pathname': 'users/someone-else/x.pdf','title':'x','fileName':'x.pdf','mimeType':'application/pdf','sizeBytes':10,'conversationId':own_chat}), headers={'Content-Type':'application/json'})
     check('cannot register a file outside own folder', r.status == 403, str(r.status))
     r = p2.request.post(BASE + '/api/chat', data='question=hi', headers={'Content-Type':'application/x-www-form-urlencoded'})
     check('form-encoded (CSRF-style) POST rejected', r.status == 415, str(r.status))
     anon = p.request.new_context()
-    r = anon.get(BASE + '/api/documents')
+    r = anon.get(BASE + '/api/conversations')
     check('anonymous request rejected', r.status == 401, str(r.status))
     b.close()
 

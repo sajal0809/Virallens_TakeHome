@@ -10,7 +10,11 @@ results = []
 def check(name, cond, detail=''):
     results.append(bool(cond)); print(('PASS ' if cond else 'FAIL ') + name, detail)
 def rows(page): return page.eval_on_selector_all('aside li', "els=>els.map(e=>e.innerText.replace(/\\n/g,' | ').slice(0,200))")
-def docs(page): return [(d['title'], d['version'], d['status'], d['likelyVersionOf']) for d in page.request.get(BASE+'/api/documents').json()['documents']]
+def docs(page):
+    chats = page.request.get(BASE + '/api/conversations').json()['conversations']
+    if not chats: return []
+    return [(d['title'], d['version'], d['status'], d['likelyVersionOf'])
+            for d in page.request.get(BASE + '/api/documents?conversationId=' + chats[0]['id']).json()['documents']]
 def wait_ready(page, n):
     for _ in range(60):
         d=docs(page)
@@ -18,7 +22,8 @@ def wait_ready(page, n):
         time.sleep(.5)
     return docs(page)
 def ask(page,q):
-    r=page.request.post(BASE+'/api/chat',data=json.dumps({'question':q}),headers={'Content-Type':'application/json'}).json()['message']
+    chat = page.request.get(BASE + '/api/conversations').json()['conversations'][0]['id']
+    r=page.request.post(BASE+'/api/chat',data=json.dumps({'question':q,'conversationId':chat}),headers={'Content-Type':'application/json'}).json()['message']
     return r['status'], [(c['title'],c['version']) for c in r['citations'] if c['kind']=='quote'], r['content'][:90]
 with sync_playwright() as p:
     b=p.chromium.launch()

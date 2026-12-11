@@ -91,7 +91,7 @@ export function ChatView({
           {asking && (
             <div className="text-sm text-stone-500 flex items-center gap-2">
               <span className="inline-block h-2 w-2 rounded-full bg-accent animate-pulse" />
-              Searching your documents and checking every quote…
+              Searching this chat's files and checking every quote…
             </div>
           )}
           <div ref={bottom} />
@@ -127,7 +127,7 @@ export function ChatView({
               }}
               rows={1}
               maxLength={2000}
-              placeholder={readyDocs.length ? 'Ask a question about your documents…' : 'Upload a document to start'}
+              placeholder={readyDocs.length ? 'Ask a question about the files in this chat…' : 'Upload a file to this chat to start'}
               disabled={readyDocs.length === 0}
               className="flex-1 resize-none rounded-xl border border-stone-300 bg-white px-4 py-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:bg-stone-50 max-h-40"
             />
@@ -139,7 +139,7 @@ export function ChatView({
             </button>
           </div>
           <p className="text-[11px] text-stone-400 mt-2">
-            Answers come only from your documents and every claim is linked to a quoted passage. Check the sources before you rely on an answer.
+            Answers come only from this chat's files and every claim is linked to a quoted passage. Check the sources before you rely on an answer.
           </p>
         </form>
       </div>
@@ -163,10 +163,10 @@ function EmptyState({
       <h1 className="font-serif text-3xl">{hasDocs ? 'What do you want to know?' : 'Start by uploading a document'}</h1>
       <p className="text-stone-500 max-w-md mx-auto">
         {hasDocs
-          ? "Ask in plain language. You'll get an answer with the exact passages and pages it came from, or a clear \"not in your documents\"."
+          ? "Ask in plain language. You'll get an answer with the exact passages and pages it came from, or a clear \"not in this chat's files\"."
           : processing
             ? 'Your document is being processed. You can ask questions as soon as it is ready.'
-            : 'Contracts, policies, manuals, reports: PDF, Word, text or Markdown.'}
+            : 'Each chat has its own files, and answers here come only from them. Contracts, policies, manuals, reports: PDF, Word, text or Markdown.'}
       </p>
       {suggestions.length > 0 && (
         <div className="flex flex-wrap justify-center gap-2 pt-2">
@@ -187,11 +187,11 @@ function EmptyState({
 
 const STATUS_BANNERS: Partial<Record<Message['status'], { text: string; className: string }>> = {
   partial: {
-    text: 'Partial answer: your documents only cover part of this question.',
+    text: "Partial answer: this chat's files only cover part of this question.",
     className: 'bg-amber-50 border-amber-200 text-amber-900',
   },
   not_found: {
-    text: 'Not found in your documents',
+    text: "Not found in this chat's files",
     className: 'bg-stone-100 border-stone-200 text-stone-700',
   },
   unverified: {

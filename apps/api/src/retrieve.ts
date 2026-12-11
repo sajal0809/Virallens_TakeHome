@@ -23,7 +23,7 @@ export interface RetrievalResult {
 }
 
 /**
- * Hybrid retrieval over the caller's CURRENT, READY document versions:
+ * Hybrid retrieval over the caller's CURRENT, READY document versions (in one chat, when given):
  * exact cosine search + Postgres full-text search, fused with Reciprocal Rank
  * Fusion. Keyword search rescues exact terms embeddings blur (invoice numbers,
  * clause IDs, product codes, names in tables).
@@ -36,7 +36,7 @@ export async function retrieve(
   userId: string,
   queryText: string,
   queryEmbedding: number[],
-  opts: { limit?: number; documentIds?: string[] } = {},
+  opts: { limit?: number; documentIds?: string[]; conversationId?: string } = {},
 ): Promise<RetrievalResult> {
   const limit = opts.limit ?? 10;
   const { rows } = await db.query<Row>(
@@ -50,6 +50,7 @@ export async function retrieve(
          and d.is_current
          and d.status = 'ready'
          and ($4::uuid[] is null or d.id = any ($4::uuid[]))
+         and ($6::uuid is null or d.conversation_id = $6::uuid)
     ),
     vec as (
       select id, row_number() over (order by embedding <=> $2::vector) as rnk
@@ -82,7 +83,14 @@ export async function retrieve(
      order by f.score desc
      limit $5
     `,
-    [userId, toVector(queryEmbedding), queryText, opts.documentIds?.length ? opts.documentIds : null, limit],
+    [
+      userId,
+      toVector(queryEmbedding),
+      queryText,
+      opts.documentIds?.length ? opts.documentIds : null,
+      limit,
+      opts.conversationId ?? null,
+    ],
   );
 
   return {

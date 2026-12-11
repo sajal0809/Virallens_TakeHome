@@ -130,8 +130,8 @@ export async function mergeIntoFamily(
   documentId: string,
   intoFamilyId: string,
 ): Promise<'ok' | 'not_found' | 'not_ready' | 'conflict'> {
-  const { rows } = await db.query<{ family_id: string; status: string; versions: number }>(
-    `select d.family_id, d.status,
+  const { rows } = await db.query<{ family_id: string; status: string; versions: number; conversation_id: string }>(
+    `select d.family_id, d.status, d.conversation_id,
             (select count(*)::int from documents f where f.family_id = d.family_id) as versions
        from documents d where d.id = $1 and d.user_id = $2 for update`,
     [documentId, userId],
@@ -140,11 +140,12 @@ export async function mergeIntoFamily(
   if (!doc) return 'not_found';
   if (doc.status !== 'ready') return 'not_ready';
   if (doc.versions > 1 || doc.family_id === intoFamilyId) return 'conflict';
+  // Only within one chat: each chat's files are its own.
   const { rows: target } = await db.query<{ max: number | null; title: string | null }>(
     `select max(version) as max,
             (array_agg(title order by is_current desc, version desc))[1] as title
-       from documents where family_id = $1 and user_id = $2`,
-    [intoFamilyId, userId],
+       from documents where family_id = $1 and user_id = $2 and conversation_id = $3`,
+    [intoFamilyId, userId, doc.conversation_id],
   );
   if (target[0]?.max == null) return 'not_found';
   // Off first: a family may have only one current version (unique index).
@@ -176,8 +177,14 @@ async function flagLikelyVersion(
   vectors: number[][],
 ): Promise<void> {
   await withUser(userId, async (db) => {
-    const { rows: self } = await db.query<{ family_id: string; file_name: string; keep_separate: boolean; versions: number }>(
-      `select d.family_id, d.file_name, d.keep_separate,
+    const { rows: self } = await db.query<{
+      family_id: string;
+      file_name: string;
+      keep_separate: boolean;
+      versions: number;
+      conversation_id: string;
+    }>(
+      `select d.family_id, d.file_name, d.keep_separate, d.conversation_id,
               (select count(*)::int from documents f where f.family_id = d.family_id) as versions
          from documents d where d.id = $1 and d.user_id = $2`,
       [documentId, userId],
@@ -185,16 +192,17 @@ async function flagLikelyVersion(
     const me = self[0];
     if (!me || me.keep_separate || me.versions > 1) return; // a deliberate new version, or the user said keep both
 
-    // Candidates: the user's other current documents, closest in meaning first.
+    // Candidates: the other current documents in the same chat, closest in meaning first.
     const centre = meanVector(vectors.slice(0, COMPARE_CHUNKS));
     const { rows: candidates } = await db.query<{ id: string; family_id: string; title: string; file_name: string }>(
       `select d.id, d.family_id, d.title, d.file_name
          from documents d join chunks c on c.document_id = d.id
-        where d.user_id = $1 and c.user_id = $1 and d.is_current and d.status = 'ready' and d.family_id <> $2
+        where d.user_id = $1 and c.user_id = $1 and d.conversation_id = $4
+          and d.is_current and d.status = 'ready' and d.family_id <> $2
         group by d.id
         order by avg(c.embedding) <=> $3::vector
         limit 5`,
-      [userId, me.family_id, toVector(centre)],
+      [userId, me.family_id, toVector(centre), me.conversation_id],
     );
     const mine = shingles(chunks.slice(0, COMPARE_CHUNKS).map((c) => c.content).join('\n'));
     let best: { familyId: string; score: number } | null = null;
