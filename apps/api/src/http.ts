@@ -32,6 +32,11 @@ export function createApp() {
       ok: true,
       provider: configured ? config.provider : 'missing',
       answers: config.groqApiKey ? `groq:${config.groqChatModel}` : configured ? `${config.provider}:${config.chatModel}` : 'missing',
+      // Every model an answer can fall back to, in order (free quotas are per model).
+      answerChain: [
+        ...(config.groqApiKey ? [config.groqChatModel, config.groqFallbackModel].filter(Boolean).map((m) => `groq:${m}`) : []),
+        ...(configured ? [config.chatModel, config.chatFallbackModel].filter(Boolean).map((m) => `${config.provider}:${m}`) : []),
+      ],
       googleSignIn,
     });
   });

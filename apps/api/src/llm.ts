@@ -118,18 +118,19 @@ const GROQ_BASE = 'https://api.groq.com/openai/v1';
  * embedding provider's chat model(s). Free tiers have separate per-provider and
  * per-model quotas, so moving along the list beats waiting on one of them.
  */
-function chatTargets(body: ChatBody): ChatTarget[] {
+function chatTargets(body: ChatBody, opts: ChatOptions = {}): ChatTarget[] {
+  const groqTargets: ChatTarget[] = [];
   const targets: ChatTarget[] = [];
   if (config.groqApiKey) {
-    targets.push({
-      label: `groq:${config.groqChatModel}`,
+    const groq = (model: string): ChatTarget => ({
+      label: `groq:${model}`,
       fallBackOnAnyError: true,
       call: async (attempts) => {
         const res = await postJson<ChatResponse>(
           `${GROQ_BASE}/chat/completions`,
           { Authorization: `Bearer ${config.groqApiKey}` },
           {
-            model: config.groqChatModel,
+            model,
             messages: body.messages,
             response_format: body.response_format,
             max_completion_tokens: body.max_completion_tokens,
@@ -140,6 +141,9 @@ function chatTargets(body: ChatBody): ChatTarget[] {
         return stripJsonFence(res.choices[0]?.message.content ?? null);
       },
     });
+    groqTargets.push(groq(config.groqChatModel));
+    const second = config.groqFallbackModel;
+    if (second && second !== config.groqChatModel) groqTargets.push(groq(second));
   }
   if (config.provider === 'gemini' && process.env.GEMINI_API_KEY) {
     const gemini = (model: string): ChatTarget => ({
@@ -181,12 +185,23 @@ function chatTargets(body: ChatBody): ChatTarget[] {
       },
     });
   }
-  if (targets.length === 0) throw new Error('No model provider configured (set GROQ_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY)');
-  return targets;
+  // Answers go to Groq first (fastest). Background work such as document summaries
+  // goes to the other provider first, so uploads don't use up Groq's answer quota.
+  const ordered = opts.background
+    ? [...targets, ...groqTargets.map((t) => ({ ...t, fallBackOnAnyError: false }))]
+    : [...groqTargets, ...targets];
+  if (opts.background && targets.length > 0) targets.forEach((t) => (t.fallBackOnAnyError = true));
+  if (ordered.length === 0) throw new Error('No model provider configured (set GROQ_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY)');
+  return ordered;
 }
 
-async function chat(body: ChatBody): Promise<string | null> {
-  const targets = chatTargets(body);
+interface ChatOptions {
+  /** Not something a user is waiting on: try the non-Groq provider first. */
+  background?: boolean;
+}
+
+async function chat(body: ChatBody, opts: ChatOptions = {}): Promise<string | null> {
+  const targets = chatTargets(body, opts);
   if (targets.length === 1) return targets[0]!.call();
 
   // One quick attempt per target, then patient retries on the first target that
@@ -533,7 +548,7 @@ export async function briefDocument(title: string, excerpt: string): Promise<Doc
       json_schema: { name: 'document_brief', strict: true, schema: BRIEF_SCHEMA },
     },
     max_completion_tokens: 2000,
-  });
+  }, { background: true });
   if (!raw) throw new Error('Empty response from model');
   return JSON.parse(raw) as DocumentBrief;
 }

@@ -55,6 +55,14 @@ export const config = {
   get groqChatModel(): string {
     return process.env.GROQ_CHAT_MODEL || 'openai/gpt-oss-120b';
   },
+  /**
+   * A second Groq model tried when the first is at its limit. Groq's free quotas are
+   * per model, so this doubles Groq's capacity. Set GROQ_FALLBACK_MODEL=none to turn off.
+   */
+  get groqFallbackModel(): string {
+    const v = process.env.GROQ_FALLBACK_MODEL ?? 'openai/gpt-oss-20b';
+    return v === 'none' ? '' : v;
+  },
   get embeddingModel() {
     if (this.provider === 'gemini') return process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
     return process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small';
@@ -77,6 +85,17 @@ export const config = {
   blobToken: process.env.BLOB_READ_WRITE_TOKEN || '',
   isProduction: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
   maxUploadBytes: 50 * 1024 * 1024,
+  /**
+   * Sections one file may index (MAX_SECTIONS_PER_FILE; "none" = no demo cap).
+   * Every section costs one embedding from a daily pool shared by all users, so on
+   * free tiers one huge upload could leave everyone else's questions failing.
+   */
+  get maxSectionsPerFile(): number {
+    const v = process.env.MAX_SECTIONS_PER_FILE ?? '200';
+    if (v === 'none') return Infinity;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 200;
+  },
 };
 
 export const ALLOWED_MIME_TYPES = [

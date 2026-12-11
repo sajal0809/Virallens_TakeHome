@@ -1,5 +1,5 @@
 import { chunkDocument, embeddingText, type Chunk } from './chunk.js';
-import type { AllowedMimeType } from './config.js';
+import { config, type AllowedMimeType } from './config.js';
 import { toVector, withUser } from './db.js';
 import { briefDocument, embed, EMBED_BATCH, EMBED_BATCH_CHARS, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
 import { parseDocument, parseOcrText, ScannedPdfError, UnreadableDocumentError } from './parse.js';
@@ -54,6 +54,15 @@ export async function ingestDocument(userId: string, documentId: string): Promis
     if (chunks.length > MAX_CHUNKS) {
       throw new UnreadableDocumentError(
         `This document is too large (${chunks.length} sections). Split it into smaller files.`,
+      );
+    }
+    const cap = config.maxSectionsPerFile;
+    if (chunks.length > cap) {
+      const lastPage = chunks[cap - 1]?.pageEnd ?? chunks[cap - 1]?.pageStart;
+      throw new UnreadableDocumentError(
+        `This file has ${chunks.length} sections; this free demo indexes up to ${cap} per file` +
+          (lastPage ? ` (about the first ${lastPage} pages of this one)` : '') +
+          '. Split it into smaller files and upload them to the same chat.',
       );
     }
 

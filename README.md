@@ -6,6 +6,11 @@ answer isn't in your documents, the app says so instead of guessing.
 
 **Live app:** https://virallens-docchat-hazel.vercel.app · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · Groq + Gemini (or OpenAI)
 
+> **The live demo runs entirely on free tiers** (see [Limits of the free demo](#limits-of-the-free-demo)).
+> If you see *"The AI service is at its rate limit, try again in a minute"*, that is a free quota, not
+> a bug: wait a minute and ask again. Files are capped at about 200 sections (~120–150 pages of
+> dense tables) so one large upload can't use up the shared quota.
+
 ---
 
 ## What it does, mapped to what users told us
@@ -149,10 +154,10 @@ and a note containing a prompt injection) are in `samples/`.
   in batches of ~10k tokens that are saved as each finishes. When the free tier's per-minute limit hits,
   or a run nears Vercel's 300 s limit, indexing *pauses* (nothing is lost, nothing is searchable yet)
   and the app resumes it automatically, showing "Indexed n of N sections". Measured live on a generated
-  **300-page, 700 KB data book (450 sections)**: parsing takes ~1 s; indexing ran at ~30 sections per
+  **300-page, 700 KB data book (450 sections, with the file cap below turned off)**: parsing takes ~1 s; indexing ran at ~30 sections per
   minute on Gemini's free tier, so ~15 minutes in total; afterwards a fact planted on page 217 was found
-  and cited in 1.7 s. A normal 10–30 page document is ready in seconds. Limits: 50 MB per file, ~4,000
-  sections (~6 M characters), scans 60 pages / 15 MB.
+  and cited in 1.7 s. A normal 10–30 page document is ready in seconds. Limits: 50 MB per file; 200 sections per
+  file on the free demo (`MAX_SECTIONS_PER_FILE`; ~4,000 without the cap); scans 60 pages / 15 MB.
 - **Versions as families.** One logical document, many versions, exactly one current (enforced by a
   partial unique index). Old versions keep their metadata for history but lose their searchable text.
 - **Detect re-uploads, but let the user decide.** Uploading a new version with the plain Upload button is
@@ -187,6 +192,25 @@ and a note containing a prompt injection) are in `samples/`.
 - **Other formats** (XLSX, PPTX, HTML, images). The parser interface makes them additive.
 - **Multi-column PDF layouts.** Two-column academic papers can interleave columns. Contracts, policies and
   reports, the stated use case, are mostly single-column.
+
+## Limits of the free demo
+
+Everything in the live demo is on a free plan (no card). Answers move down a chain of models when one is at
+its limit, because free quotas are per model; a question only fails if all of them are busy at once.
+
+| What | Free service and limit (as published, Dec 2026) | What it means here |
+|---|---|---|
+| Answers, 1st and 2nd choice | Groq `gpt-oss-120b`, then `gpt-oss-20b`: each 30 requests/min, 1,000/day, 8,000 tokens/min, 200,000 tokens/day | An answer is ~5k tokens, so each Groq model gives ~1 answer a minute and ~40 a day, ~1–1.5 s each. Groq is reported to be lowering free limits from 14 Dec 2026, which would move most answers to Gemini. |
+| Answers, then | Gemini Flash-Lite (~500/day), then Gemini Flash (~20/day) | Takes over when Groq is busy: ~2–5 s per answer. |
+| Document summaries, OCR of scans | Gemini first (summaries fall back to Groq) | Keeps Groq's budget for answers. |
+| Embeddings (1 per question, 1 per section uploaded) | Gemini `gemini-embedding-001`: ~100 requests/min, 30k tokens/min, ~1,000/day, shared by all users; daily counts reset at midnight Pacific | Normal files use a handful. A file over **200 sections** is refused with "split it into smaller files" (setting `MAX_SECTIONS_PER_FILE`), so one upload can't starve everyone's questions. Long files index at ~30 sections/min and resume by themselves. |
+| Database | Neon Free: 100 CU-hours/month, 1 GB | Far more than a review needs. |
+| Hosting, files | Vercel Hobby: 1M function calls/month; Blob 1 GB | Far more than a review needs. |
+
+A paid key on any of these removes the limits with no code change (`OPENAI_API_KEY`, a billed Gemini
+project, or Groq's Developer plan) and `MAX_SECTIONS_PER_FILE=none` lifts the file cap. Free-tier
+providers may use submitted text to improve their products, so **don't upload confidential documents to
+the demo** (see Biggest risks, 3).
 
 ## Biggest risks
 

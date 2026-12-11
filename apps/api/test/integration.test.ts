@@ -321,4 +321,24 @@ run('database behaviour', () => {
     expect(embedControl.texts - before).toBe(paused.chunk_count - 8); // only the missing ones were embedded
     expect((await search(user, 'Depot shipments March')).sources.map((s) => s.documentId)).toContain(id);
   });
+
+  it('refuses a file over the per-file section cap with a clear message, without using any embeddings', async () => {
+    const user = '00000000-0000-4000-8000-0000000000f1';
+    await admin.query(`insert into users (id, email, password_hash) values ($1, 'f@x.test', 'x')`, [user]);
+    process.env.MAX_SECTIONS_PER_FILE = '3';
+    try {
+      const text = Array.from({ length: 20 }, (_, i) => `Clause ${i}: the supplier delivers on time. `.repeat(20)).join('\n\n');
+      embedControl.failAfterCalls = Infinity;
+      const before = embedControl.texts;
+      const id = await upload(user, text, undefined, 1, { title: 'big contract', fileName: 'big.txt' });
+      const d = await db.withUser(user, (c) =>
+        c.query('select status, error, error_permanent from documents where id = $1', [id]),
+      );
+      expect(d.rows[0]).toMatchObject({ status: 'failed', error_permanent: true });
+      expect(d.rows[0].error).toMatch(/this free demo indexes up to 3 per file.*Split it/);
+      expect(embedControl.texts).toBe(before);
+    } finally {
+      delete process.env.MAX_SECTIONS_PER_FILE;
+    }
+  });
 });
