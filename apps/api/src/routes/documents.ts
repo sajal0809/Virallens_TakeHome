@@ -20,7 +20,9 @@ const DOCUMENT_COLUMNS = `
        then 'Processing was interrupted. Retry or delete this upload.' else error end as error,
   case when status = 'processing' and updated_at < now() - interval '${STALE_PROCESSING_MINUTES} minutes'
        then 'failed' else status end as display_status,
-  page_count, chunk_count, summary, suggested_questions, warnings, likely_version_of, error_permanent, created_at`;
+  page_count, chunk_count, summary, suggested_questions, warnings, likely_version_of, error_permanent, error_code,
+  case when status <> 'ready' then (select count(*)::int from chunks c where c.document_id = documents.id) end as indexed_chunks,
+  created_at`;
 
 // ---------------------------------------------------------------------------
 // Upload step 1: a short-lived token that only permits uploading into the
@@ -365,6 +367,13 @@ function toApi(row: Record<string, unknown>) {
     error: row.error,
     /** Retry can only help with temporary failures (rate limits, timeouts), not an unreadable file. */
     retryable: row.display_status === 'failed' && !(row.error_permanent && row.status === 'failed'),
+    /** Indexing paused part-way (free-tier limit or time budget): the app resumes it by itself. */
+    autoResume: row.status === 'failed' && row.error_code === 'paused',
+    /** Sections indexed so far, while a long document is being (or was partly) indexed. */
+    progress:
+      row.indexed_chunks != null && row.chunk_count != null && Number(row.chunk_count) > 0
+        ? { done: Number(row.indexed_chunks), total: Number(row.chunk_count) }
+        : null,
     pageCount: row.page_count,
     chunkCount: row.chunk_count,
     summary: row.summary,

@@ -27,6 +27,10 @@ export interface DocumentItem {
   error: string | null;
   /** Failed for a temporary reason (rate limit, timeout), so Retry can help. */
   retryable: boolean;
+  /** A long document's indexing paused part-way; the app resumes it by itself. */
+  autoResume: boolean;
+  /** Sections indexed so far while a long document is being indexed. */
+  progress: { done: number; total: number } | null;
   pageCount: number | null;
   chunkCount: number | null;
   summary: string | null;

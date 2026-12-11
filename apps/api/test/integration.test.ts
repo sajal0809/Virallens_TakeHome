@@ -11,10 +11,23 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const url = process.env.TEST_DATABASE_URL;
 const run = url ? describe : describe.skip;
 
-vi.mock('../src/llm.js', () => ({
-  embed: async (texts: string[]) => texts.map(fakeEmbedding),
-  briefDocument: async () => ({ summary: 'A test document.', suggested_questions: [], contains_instructions_to_ai: false }),
-}));
+/** Set to make the next embedding calls fail with a rate limit (simulates the free tier). */
+const embedControl = { failAfterCalls: Infinity, calls: 0, texts: 0 };
+
+vi.mock('../src/llm.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/llm.js')>();
+  return {
+    ...real,
+    EMBED_BATCH: 4,
+    embed: async (texts: string[]) => {
+      embedControl.calls++;
+      if (embedControl.calls > embedControl.failAfterCalls) throw new real.LlmError('rate limited', 429);
+      embedControl.texts += texts.length;
+      return texts.map(fakeEmbedding);
+    },
+    briefDocument: async () => ({ summary: 'A test document.', suggested_questions: [], contains_instructions_to_ai: false }),
+  };
+});
 
 function fakeEmbedding(text: string): number[] {
   const v = new Array<number>(1536).fill(0);
@@ -275,5 +288,37 @@ run('database behaviour', () => {
     expect(left.rows.map((r) => r.id).sort()).toEqual([inB, copy].sort());
     const chunks = await db.withUser(user, (c) => c.query('select count(*)::int as n from chunks where document_id = $1', [inA]));
     expect(chunks.rows[0].n).toBe(0);
+  });
+
+  it('a long document paused by a rate limit resumes where it stopped, without redoing saved batches', async () => {
+    const user = '00000000-0000-4000-8000-0000000000e1';
+    await admin.query(`insert into users (id, email, password_hash) values ($1, 'e@x.test', 'x')`, [user]);
+    const text = Array.from({ length: 40 }, (_, i) => `Depot ${i} handled ${1000 + i} shipments in March. `.repeat(12)).join('\n\n');
+    embedControl.calls = 0;
+    embedControl.texts = 0;
+    embedControl.failAfterCalls = 2; // two batches succeed, then the free tier says no
+    const id = await upload(user, text, undefined, 1, { title: 'depots', fileName: 'depots.txt' });
+
+    const read = () =>
+      db.withUser(user, async (c) => {
+        const d = await c.query('select status, error_code, chunk_count, is_current from documents where id = $1', [id]);
+        const n = await c.query('select count(*)::int as n from chunks where document_id = $1', [id]);
+        return { ...d.rows[0], stored: n.rows[0].n };
+      });
+    const paused = await read();
+    expect(paused).toMatchObject({ status: 'failed', error_code: 'paused', is_current: false });
+    expect(paused.stored).toBe(8); // 2 batches of 4 kept
+    expect(paused.chunk_count).toBeGreaterThan(8);
+    // Nothing from a half-indexed document is searchable.
+    expect((await search(user, 'Depot shipments March')).sources.map((s) => s.documentId)).not.toContain(id);
+
+    embedControl.failAfterCalls = Infinity;
+    const before = embedControl.texts;
+    await ingest.ingestDocument(user, id);
+    const finished = await read();
+    expect(finished).toMatchObject({ status: 'ready', error_code: null, is_current: true });
+    expect(finished.stored).toBe(paused.chunk_count);
+    expect(embedControl.texts - before).toBe(paused.chunk_count - 8); // only the missing ones were embedded
+    expect((await search(user, 'Depot shipments March')).sources.map((s) => s.documentId)).toContain(id);
   });
 });

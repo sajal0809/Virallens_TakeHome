@@ -221,4 +221,14 @@ create index documents_conversation_idx on documents (conversation_id, created_a
 alter table documents add column error_permanent boolean not null default false;
 `,
   },
+  {
+    name: '006_resumable_indexing.sql',
+    sql: String.raw`
+-- Long documents are indexed in batches that are saved as they finish, so a
+-- free-tier rate limit or the 5-minute function limit pauses indexing instead of
+-- losing it. error_code 'paused' tells the app to continue automatically.
+alter table documents add column error_code text;
+create unique index chunks_document_index_key on chunks (document_id, chunk_index);
+`,
+  },
 ];

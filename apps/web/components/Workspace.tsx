@@ -69,7 +69,32 @@ export function Workspace({ user }: { user: User }) {
   }, [refreshConversations, openConversation]);
 
   // While something is processing (e.g. after a reload mid-upload), poll for updates.
-  const anyProcessing = documents?.some((d) => d.status === 'processing' || d.pendingVersion?.status === 'processing');
+  const anyProcessing = documents?.some(
+    (d) => d.status === 'processing' || d.autoResume || d.pendingVersion?.status === 'processing' || d.pendingVersion?.autoResume,
+  );
+
+  // A long document whose indexing paused at the free tier's per-minute limit carries
+  // on by itself after a minute, from where it stopped (finished batches are kept).
+  const resuming = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const paused = (documents ?? []).flatMap((d) => [d, ...(d.pendingVersion ? [d.pendingVersion] : [])]).filter((d) => d.autoResume);
+    for (const d of paused) {
+      if (resuming.current.has(d.id)) continue;
+      const timer = setTimeout(() => {
+        void api(`/api/documents/${d.id}/retry`, { method: 'POST', json: {} })
+          .catch(() => undefined)
+          .finally(() => {
+            resuming.current.delete(d.id);
+            void refreshDocuments();
+          });
+      }, 60_000);
+      resuming.current.set(d.id, timer);
+    }
+  }, [documents, refreshDocuments]);
+  useEffect(() => {
+    const timers = resuming.current;
+    return () => timers.forEach((t) => clearTimeout(t));
+  }, []);
   useEffect(() => {
     if (!anyProcessing) return;
     const t = setInterval(() => void refreshDocuments(), 4000);

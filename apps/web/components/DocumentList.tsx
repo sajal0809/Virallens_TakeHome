@@ -265,13 +265,15 @@ export function DocumentList({ ref, onAttention, user, chatTitle, documents, ens
   );
 }
 
-function StatusPill({ status }: { status: DocumentItem['status'] }) {
+function StatusPill({ status, paused }: { status: DocumentItem['status']; paused?: boolean }) {
+  // A paused long document is still on its way, not failed.
+  const shown = paused ? 'processing' : status;
   const styles = {
     ready: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     processing: 'bg-amber-50 text-amber-700 border-amber-200',
     failed: 'bg-red-50 text-red-700 border-red-200',
-  }[status];
-  const label = { ready: 'Ready', processing: 'Processing', failed: 'Failed' }[status];
+  }[shown];
+  const label = paused ? 'Indexing' : { ready: 'Ready', processing: 'Processing', failed: 'Failed' }[status];
   return <span className={`text-[11px] px-1.5 py-0.5 rounded border ${styles}`}>{label}</span>;
 }
 
@@ -348,14 +350,25 @@ function DocumentRow({
       <button onClick={onToggle} className="w-full text-left px-3 py-2" aria-expanded={expanded}>
         <div className="flex items-start justify-between gap-2">
           <span className="text-sm font-medium leading-snug break-words">{doc.title}</span>
-          <StatusPill status={doc.status} />
+          <StatusPill status={doc.status} paused={doc.autoResume} />
         </div>
         <div className="text-xs text-stone-500 mt-0.5">
           v{doc.version}
           {doc.pageCount ? ` · ${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}` : ''} · {formatBytes(doc.sizeBytes)}
           {pending && pending.status === 'processing' && ` · v${pending.version} processing`}
-          {pending && pending.status === 'failed' && ` · v${pending.version} failed`}
+          {pending && pending.status === 'failed' && (pending.autoResume ? ` · v${pending.version} indexing` : ` · v${pending.version} failed`)}
         </div>
+        {doc.progress && doc.status !== 'ready' && (
+          <div className="mt-1.5">
+            <div className="h-1 rounded bg-stone-100 overflow-hidden">
+              <div className="h-full bg-accent transition-all" style={{ width: `${Math.round((doc.progress.done / doc.progress.total) * 100)}%` }} />
+            </div>
+            <p className="text-[11px] text-stone-500 mt-1">
+              Indexed {doc.progress.done} of {doc.progress.total} sections
+              {doc.autoResume ? ' · continues automatically (free AI tier limits)' : ''}
+            </p>
+          </div>
+        )}
       </button>
 
       {doc.likelyVersionOf && (
@@ -385,7 +398,7 @@ function DocumentRow({
 
       {expanded && (
         <div className="px-3 pb-3 space-y-3 text-sm border-t border-stone-100 pt-3">
-          {doc.status === 'failed' && doc.error && (
+          {doc.status === 'failed' && doc.error && !doc.autoResume && (
             <p className="text-red-700 text-xs">
               {doc.error}
               {!doc.retryable && ' Retrying the same file won\u2019t help: delete it and upload a different file.'}

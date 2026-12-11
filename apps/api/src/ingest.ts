@@ -1,12 +1,28 @@
 import { chunkDocument, embeddingText, type Chunk } from './chunk.js';
 import type { AllowedMimeType } from './config.js';
 import { toVector, withUser } from './db.js';
-import { briefDocument, embed, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
+import { briefDocument, embed, EMBED_BATCH, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
 import { parseDocument, parseOcrText, ScannedPdfError, UnreadableDocumentError } from './parse.js';
 import { readFileBytes } from './storage.js';
 import { contentOverlap, familyTitle, LIKELY_VERSION_OVERLAP, sameDocumentName, shingles } from './versions.js';
 
-const MAX_CHUNKS = 4000; // ~6M characters; keeps a single ingestion inside the function time limit
+const MAX_CHUNKS = 4000; // ~6M characters
+
+/**
+ * Vercel stops a function after 300 s. No new embedding batch starts after this
+ * point, so a long document pauses cleanly with its finished batches saved.
+ */
+const START_NEW_BATCH_MS = 180_000;
+
+/** Indexing stopped part-way (rate limit or time budget); finished batches are saved. */
+export class IngestPausedError extends Error {
+  constructor(
+    public done: number,
+    public total: number,
+  ) {
+    super(`Indexing paused at ${done} of ${total} sections`);
+  }
+}
 
 /**
  * Parse → chunk → embed → store → promote. The new version only becomes
@@ -41,10 +57,45 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       );
     }
 
-    const [vectors, brief] = await Promise.all([
-      embed(chunks.map((c) => embeddingText(doc.title, c))),
-      briefDocument(doc.title, briefingExcerpt(chunks)).catch(() => null), // a brief is nice-to-have
-    ]);
+    // Long documents are embedded in batches, each saved as soon as it is done. An
+    // earlier attempt that paused left its batches behind: reuse them (same file,
+    // same parser, so the same chunks) and embed only what is missing.
+    const started = Date.now();
+    const done = await withUser(userId, async (db) => {
+      await db.query('update documents set chunk_count = $2, updated_at = now() where id = $1', [documentId, chunks.length]);
+      const { rows } = await db.query<{ chunk_index: number; content: string }>(
+        'select chunk_index, content from chunks where document_id = $1',
+        [documentId],
+      );
+      const kept = new Set(rows.filter((r) => chunks[r.chunk_index]?.content === r.content).map((r) => r.chunk_index));
+      if (kept.size !== rows.length) {
+        await db.query('delete from chunks where document_id = $1 and not (chunk_index = any ($2::int[]))', [
+          documentId,
+          [...kept],
+        ]);
+      }
+      return kept;
+    });
+    const todo = chunks.filter((c) => !done.has(c.index));
+    for (let i = 0; i < todo.length; i += EMBED_BATCH) {
+      if (Date.now() - started > START_NEW_BATCH_MS) throw new IngestPausedError(done.size, chunks.length);
+      const batch = todo.slice(i, i + EMBED_BATCH);
+      let vectors: number[][];
+      try {
+        vectors = await embed(
+          batch.map((c) => embeddingText(doc.title, c)),
+          'document',
+          { maxAttempts: 4 },
+        );
+      } catch (err) {
+        if (err instanceof LlmError && err.status === 429) throw new IngestPausedError(done.size, chunks.length);
+        throw err;
+      }
+      await withUser(userId, (db) => insertChunks(db, userId, documentId, batch, vectors));
+      for (const c of batch) done.add(c.index);
+    }
+
+    const brief = await briefDocument(doc.title, briefingExcerpt(chunks)).catch(() => null); // a brief is nice-to-have
 
     const warnings = [...parsed.warnings];
     if (brief?.contains_instructions_to_ai) {
@@ -54,10 +105,9 @@ export async function ingestDocument(userId: string, documentId: string): Promis
     }
 
     await withUser(userId, async (db) => {
-      await insertChunks(db, userId, documentId, chunks, vectors);
       await db.query(
         `update documents
-            set status = 'ready', error = null, error_permanent = false, page_count = $2, chunk_count = $3,
+            set status = 'ready', error = null, error_code = null, error_permanent = false, page_count = $2, chunk_count = $3,
                 summary = $4, suggested_questions = $5, warnings = $6, updated_at = now()
           where id = $1`,
         [
@@ -71,25 +121,27 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       );
       await promoteVersion(db, documentId);
     });
-    await flagLikelyVersion(userId, documentId, doc.title, chunks, vectors).catch((err: unknown) => {
+    await flagLikelyVersion(userId, documentId, doc.title, chunks).catch((err: unknown) => {
       // Only a hint for the user; never fail an upload over it. No document text in logs.
       console.error('version check failed', { documentId, error: err instanceof Error ? err.message : String(err) });
     });
   } catch (err) {
     const message =
-      err instanceof UnreadableDocumentError
+      err instanceof IngestPausedError
+        ? `Indexed ${err.done} of ${err.total} sections so far. It carries on automatically in about a minute (free AI tier limits).`
+        : err instanceof UnreadableDocumentError
         ? err.message
         : err instanceof LlmError && err.status === 429
           ? 'The AI service is at its rate limit. Wait a minute, then click Retry.'
           : 'Processing failed. Please try uploading the file again.';
-    if (!(err instanceof UnreadableDocumentError)) {
+    if (!(err instanceof UnreadableDocumentError) && !(err instanceof IngestPausedError)) {
       // Log the failure without document content.
       console.error('ingest failed', { documentId, error: err instanceof Error ? err.message : String(err) });
     }
     await withUser(userId, (db) =>
       db.query(
-        `update documents set status = 'failed', error = $2, error_permanent = $3, updated_at = now() where id = $1`,
-        [documentId, message, err instanceof UnreadableDocumentError],
+        `update documents set status = 'failed', error = $2, error_permanent = $3, error_code = $4, updated_at = now() where id = $1`,
+        [documentId, message, err instanceof UnreadableDocumentError, err instanceof IngestPausedError ? 'paused' : null],
       ),
     );
   }
@@ -102,7 +154,6 @@ async function insertChunks(
   chunks: Chunk[],
   vectors: number[][],
 ) {
-  await db.query('delete from chunks where document_id = $1', [documentId]); // idempotent retries
   const BATCH = 100;
   for (let i = 0; i < chunks.length; i += BATCH) {
     const slice = chunks.slice(i, i + BATCH);
@@ -116,7 +167,8 @@ async function insertChunks(
     });
     await db.query(
       `insert into chunks (document_id, user_id, chunk_index, page_start, page_end, section, content, embedding, line_pages)
-       values ${values.join(', ')}`,
+       values ${values.join(', ')}
+       on conflict (document_id, chunk_index) do nothing`,
       params,
     );
   }
@@ -190,7 +242,6 @@ async function flagLikelyVersion(
   documentId: string,
   title: string,
   chunks: Chunk[],
-  vectors: number[][],
 ): Promise<void> {
   await withUser(userId, async (db) => {
     const { rows: self } = await db.query<{
@@ -209,7 +260,12 @@ async function flagLikelyVersion(
     if (!me || me.keep_separate || me.versions > 1) return; // a deliberate new version, or the user said keep both
 
     // Candidates: the other current documents in the same chat, closest in meaning first.
-    const centre = meanVector(vectors.slice(0, COMPARE_CHUNKS));
+    const { rows: centreRows } = await db.query<{ centre: string | null }>(
+      'select avg(embedding)::text as centre from chunks where document_id = $1 and chunk_index < $2',
+      [documentId, COMPARE_CHUNKS],
+    );
+    const centre = centreRows[0]?.centre;
+    if (!centre) return;
     const { rows: candidates } = await db.query<{ id: string; family_id: string; title: string; file_name: string }>(
       `select d.id, d.family_id, d.title, d.file_name
          from documents d join chunks c on c.document_id = d.id
@@ -218,7 +274,7 @@ async function flagLikelyVersion(
         group by d.id
         order by avg(c.embedding) <=> $3::vector
         limit 5`,
-      [userId, me.family_id, toVector(centre), me.conversation_id],
+      [userId, me.family_id, centre, me.conversation_id],
     );
     const mine = shingles(chunks.slice(0, COMPARE_CHUNKS).map((c) => c.content).join('\n'));
     let best: { familyId: string; score: number } | null = null;
@@ -238,11 +294,6 @@ async function flagLikelyVersion(
   });
 }
 
-function meanVector(vectors: number[][]): number[] {
-  const out = new Array<number>(vectors[0]?.length ?? 0).fill(0);
-  for (const v of vectors) for (let i = 0; i < out.length; i++) out[i]! += v[i]! / vectors.length;
-  return out;
-}
 
 /**
  * Make `documentId` the current version of its family and remove every other

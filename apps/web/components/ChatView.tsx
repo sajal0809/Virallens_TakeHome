@@ -81,7 +81,7 @@ export function ChatView({
 
   const suggestions = (scope ? [scope] : readyDocs).flatMap((d) => d.suggestedQuestions).slice(0, 4);
 
-  const processing = documents.some((d) => d.status === 'processing');
+  const processing = documents.some((d) => d.status === 'processing' || d.autoResume);
   const canAsk = readyDocs.length > 0;
 
   return (
@@ -163,7 +163,7 @@ export function ChatView({
                       className="inline-flex items-center gap-1.5 h-7 max-w-[220px] px-2.5 rounded-lg bg-chip text-xs text-stone-700 hover:text-ink"
                     >
                       <span className="truncate">{d.fileName}</span>
-                      <StatusDot status={d.status} />
+                      <StatusDot status={d.autoResume ? 'processing' : d.status} />
                     </button>
                   ))}
                 {!scope && documents.length > 4 && (

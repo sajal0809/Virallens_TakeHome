@@ -224,10 +224,14 @@ function stripJsonFence(text: string | null): string | null {
 // Embeddings
 // ---------------------------------------------------------------------------
 
-const EMBED_BATCH = 96;
+export const EMBED_BATCH = 96;
 
 /** `kind` matters for Gemini, which embeds queries and documents differently. */
-export async function embed(texts: string[], kind: 'document' | 'query' = 'document'): Promise<number[][]> {
+export async function embed(
+  texts: string[],
+  kind: 'document' | 'query' = 'document',
+  opts: { maxAttempts?: number } = {},
+): Promise<number[][]> {
   if (useFake) return texts.map(fake.embedding);
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += EMBED_BATCH) {
@@ -245,6 +249,7 @@ export async function embed(texts: string[], kind: 'document' | 'query' = 'docum
             outputDimensionality: config.embeddingDimensions,
           })),
         },
+        opts.maxAttempts,
       );
       if (res.embeddings.length !== batch.length) throw new Error('Embedding count mismatch');
       for (const e of res.embeddings) out.push(checkDims(e.values));
@@ -253,6 +258,7 @@ export async function embed(texts: string[], kind: 'document' | 'query' = 'docum
         `${OPENAI_BASE}/embeddings`,
         { Authorization: `Bearer ${config.apiKey}` },
         { model: config.embeddingModel, input: batch, dimensions: config.embeddingDimensions },
+        opts.maxAttempts,
       );
       for (const item of res.data.sort((a, b) => a.index - b.index)) out.push(checkDims(item.embedding));
     }
