@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .bubble { fill: #18181b; } .line { fill: #71717a; }
+    @media (prefers-color-scheme: dark) { .bubble { fill: #f4f4f5; } .line { fill: #a1a1aa; } }
+  </style>
+  <path class="bubble" d="M6 4h20a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4H14l-6 5v-5H6a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z"/>
+  <rect class="line" x="7.5" y="9" width="17" height="2.2" rx="1.1"/>
+  <rect x="7.5" y="13" width="17" height="3" rx="1.5" fill="#14b8a6"/>
+  <rect class="line" x="7.5" y="18" width="11" height="2.2" rx="1.1"/>
+</svg>
