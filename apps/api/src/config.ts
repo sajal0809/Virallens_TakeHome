@@ -48,6 +48,13 @@ export const config = {
     if (this.provider !== 'gemini') return '';
     return process.env.GEMINI_FALLBACK_CHAT_MODEL ?? 'gemini-3.8-flash';
   },
+  /** Optional: Groq (fast, free tier) answers questions first; others are fallbacks. */
+  get groqApiKey(): string {
+    return process.env.GROQ_API_KEY || '';
+  },
+  get groqChatModel(): string {
+    return process.env.GROQ_CHAT_MODEL || 'openai/gpt-oss-120b';
+  },
   get embeddingModel() {
     if (this.provider === 'gemini') return process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
     return process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small';

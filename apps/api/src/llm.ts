@@ -98,54 +98,119 @@ interface ChatResponse {
   choices: { message: { content: string | null } }[];
 }
 
-async function chat(body: {
+interface ChatBody {
   messages: ChatMessage[];
   max_completion_tokens: number;
   response_format?: unknown;
-}): Promise<string | null> {
-  if (config.provider === 'gemini') {
-    const request = (model: string, attempts?: number) =>
-      postJson<ChatResponse>(
-        `${GEMINI_BASE}/openai/chat/completions`,
-        { Authorization: `Bearer ${config.apiKey}` },
-        {
-          model,
-          messages: body.messages,
-          response_format: body.response_format,
-          // Gemini's compatibility layer uses max_tokens; thinking tokens count against it,
-          // so keep thinking low and leave headroom.
-          max_tokens: body.max_completion_tokens * 2,
-          reasoning_effort: 'low',
-        },
-        attempts,
-      );
-    let res: ChatResponse;
-    const fallback = config.chatFallbackModel;
-    if (!fallback || fallback === config.chatModel) {
-      res = await request(config.chatModel);
-    } else {
-      // Free-tier quotas are per model, and "overloaded" 503s are often per model too:
-      // on a retryable error, try the other model before waiting and retrying.
-      try {
-        res = await request(config.chatModel, 1);
-      } catch (err) {
-        if (!isRetryable(err)) throw err;
-        try {
-          res = await request(fallback, 1);
-        } catch (err2) {
-          if (!isRetryable(err2)) throw err2;
-          res = await request(config.chatModel); // both busy: wait and retry as usual
-        }
-      }
-    }
-    return stripJsonFence(res.choices[0]?.message.content ?? null);
+}
+
+interface ChatTarget {
+  label: string;
+  /** Any error from this target moves on to the next one (a different provider may succeed). */
+  fallBackOnAnyError: boolean;
+  call: (attempts?: number) => Promise<string | null>;
+}
+
+const GROQ_BASE = 'https://api.groq.com/openai/v1';
+
+/**
+ * Ordered answer providers. Groq (fast, free) first when configured, then the
+ * embedding provider's chat model(s). Free tiers have separate per-provider and
+ * per-model quotas, so moving along the list beats waiting on one of them.
+ */
+function chatTargets(body: ChatBody): ChatTarget[] {
+  const targets: ChatTarget[] = [];
+  if (config.groqApiKey) {
+    targets.push({
+      label: `groq:${config.groqChatModel}`,
+      fallBackOnAnyError: true,
+      call: async (attempts) => {
+        const res = await postJson<ChatResponse>(
+          `${GROQ_BASE}/chat/completions`,
+          { Authorization: `Bearer ${config.groqApiKey}` },
+          {
+            model: config.groqChatModel,
+            messages: body.messages,
+            response_format: body.response_format,
+            max_completion_tokens: body.max_completion_tokens,
+            reasoning_effort: 'low',
+          },
+          attempts,
+        );
+        return stripJsonFence(res.choices[0]?.message.content ?? null);
+      },
+    });
   }
-  const res = await postJson<ChatResponse>(
-    `${OPENAI_BASE}/chat/completions`,
-    { Authorization: `Bearer ${config.apiKey}` },
-    { model: config.chatModel, ...body },
-  );
-  return res.choices[0]?.message.content ?? null;
+  if (config.provider === 'gemini' && process.env.GEMINI_API_KEY) {
+    const gemini = (model: string): ChatTarget => ({
+      label: `gemini:${model}`,
+      fallBackOnAnyError: false,
+      call: async (attempts) => {
+        const res = await postJson<ChatResponse>(
+          `${GEMINI_BASE}/openai/chat/completions`,
+          { Authorization: `Bearer ${config.apiKey}` },
+          {
+            model,
+            messages: body.messages,
+            response_format: body.response_format,
+            // Gemini's compatibility layer uses max_tokens; thinking tokens count against it,
+            // so keep thinking low and leave headroom.
+            max_tokens: body.max_completion_tokens * 2,
+            reasoning_effort: 'low',
+          },
+          attempts,
+        );
+        return stripJsonFence(res.choices[0]?.message.content ?? null);
+      },
+    });
+    targets.push(gemini(config.chatModel));
+    const fallback = config.chatFallbackModel;
+    if (fallback && fallback !== config.chatModel) targets.push(gemini(fallback));
+  } else if (config.provider === 'openai' && process.env.OPENAI_API_KEY) {
+    targets.push({
+      label: `openai:${config.chatModel}`,
+      fallBackOnAnyError: false,
+      call: async (attempts) => {
+        const res = await postJson<ChatResponse>(
+          `${OPENAI_BASE}/chat/completions`,
+          { Authorization: `Bearer ${config.apiKey}` },
+          { model: config.chatModel, ...body },
+          attempts,
+        );
+        return res.choices[0]?.message.content ?? null;
+      },
+    });
+  }
+  if (targets.length === 0) throw new Error('No model provider configured (set GROQ_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY)');
+  return targets;
+}
+
+async function chat(body: ChatBody): Promise<string | null> {
+  const targets = chatTargets(body);
+  if (targets.length === 1) return targets[0]!.call();
+
+  // One quick attempt per target, then patient retries on the first target that
+  // failed for a temporary reason (rate limit / overload), not a permanent one.
+  let lastError: unknown;
+  let retryTarget: ChatTarget | undefined;
+  for (const [i, target] of targets.entries()) {
+    try {
+      return await target.call(1);
+    } catch (err) {
+      lastError = err;
+      const temporary = isRetryable(err);
+      if (temporary) retryTarget ??= target;
+      const isLast = i === targets.length - 1;
+      if (isLast || !(temporary || target.fallBackOnAnyError)) break;
+      console.error('model fallback', {
+        from: target.label,
+        status: err instanceof LlmError ? err.status : undefined,
+        error: err instanceof Error ? err.message.slice(0, 300) : String(err),
+      });
+    }
+  }
+  if (retryTarget) return retryTarget.call();
+  throw lastError;
 }
 
 /** Some compatibility layers wrap JSON in ```json fences; tolerate that. */

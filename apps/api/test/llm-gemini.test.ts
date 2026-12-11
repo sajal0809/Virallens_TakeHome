@@ -9,6 +9,7 @@ const vec = (n = 1536) => Array.from({ length: n }, (_, i) => i / n);
 beforeEach(() => {
   delete process.env.OPENAI_API_KEY;
   delete process.env.LLM_PROVIDER;
+  delete process.env.GROQ_API_KEY;
   process.env.GEMINI_API_KEY = 'gem-test';
 });
 afterEach(() => {

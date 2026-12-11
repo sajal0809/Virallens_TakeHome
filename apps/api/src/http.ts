@@ -28,7 +28,12 @@ export function createApp() {
     // Reports which provider is configured (never the key) so a deploy can be verified.
     const configured = Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
     const googleSignIn = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-    res.json({ ok: true, provider: configured ? config.provider : 'missing', googleSignIn });
+    res.json({
+      ok: true,
+      provider: configured ? config.provider : 'missing',
+      answers: config.groqApiKey ? 'groq' : configured ? config.provider : 'missing',
+      googleSignIn,
+    });
   });
   app.get('/api/config', (_req, res) => {
     res.json({ uploadMode: usingBlob() ? 'blob' : 'direct' });

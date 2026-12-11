@@ -4,7 +4,7 @@ Sign up, upload contracts, policies, manuals or reports (PDF, Word, text, Markdo
 questions in plain language. Every answer quotes the exact passage and page it came from. If the
 answer isn't in your documents, the app says so instead of guessing.
 
-**Live app:** https://virallens-docchat-hazel.vercel.app · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · Gemini or OpenAI
+**Live app:** https://virallens-docchat-hazel.vercel.app · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · Groq + Gemini (or OpenAI)
 
 ---
 
@@ -25,7 +25,8 @@ answer isn't in your documents, the app says so instead of guessing.
 Browser ──▶ Next.js (apps/web) ──/api/* proxy──▶ Express (apps/api) ──▶ Postgres + pgvector (Neon)
    │                                                   │                 └ RLS forced, app.user_id per txn
    └──── direct upload (private, per-user token) ──▶ Vercel Blob ◀───────┘
-                                                       └──▶ Gemini or OpenAI (embeddings, answers)
+                                                       ├──▶ Groq (answers, fast)  ──fallback──▶ Gemini
+                                                       └──▶ Gemini or OpenAI (embeddings)
 ```
 
 **Upload → searchable**
@@ -64,7 +65,8 @@ Two Vercel projects from this one repo:
 1. **API project** — import the repo, set **Root Directory = `apps/api`** (Vercel detects Express).
    - Storage tab → **Create → Neon** (Postgres). This sets `DATABASE_URL` / `DATABASE_URL_UNPOOLED`.
    - Storage tab → **Create → Blob** with access **Private**, and tick "Add a read-write token env var". This sets `BLOB_READ_WRITE_TOKEN`.
-   - Environment variable: **one** model key. `GEMINI_API_KEY` (free tier, from aistudio.google.com) or
+   - Optional, recommended: `GROQ_API_KEY` (free at console.groq.com) for fast answers.
+   - Environment variable: **one** embedding/fallback key. `GEMINI_API_KEY` (free tier, from aistudio.google.com) or
      `OPENAI_API_KEY`. The provider is picked from whichever is set (`LLM_PROVIDER` forces one).
      Optional: `JWT_SECRET` (`openssl rand -base64 48`); if unset, the session key is derived from `DATABASE_URL`.
    - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (Google Cloud console → Google Auth
@@ -102,10 +104,13 @@ and a note containing a prompt injection) are in `samples/`.
 
 ## Decisions and trade-offs
 
-- **Two model providers, no SDKs.** Embeddings and answers go through ~100 lines of `fetch` in
-  `llm.ts` for both OpenAI and Gemini (free tier, used by the live demo). The grounding prompt,
-  structured output and quote verification are identical for both, and verification doesn't trust
-  whichever model answered.
+- **Fast answers on free tiers, with failover across providers, no SDKs.** Answers go to **Groq**
+  (`openai/gpt-oss-120b`, ~1–3 s) first; if Groq is rate limited, overloaded or rejects a request, the app
+  moves to Gemini Flash-Lite, then Gemini Flash, before it ever waits and retries. Free quotas are per
+  provider and per model, so moving down the list keeps answers flowing. Embeddings stay on Gemini (or
+  OpenAI), since Groq has none. All of it is ~150 lines of `fetch` in `llm.ts`; the grounding prompt, the
+  strict JSON schema and quote verification are identical whichever model answers, and verification
+  doesn't trust the model.
 
 - **Verify quotes instead of trusting the model.** Asking for citations isn't enough: models cite
   confidently and wrongly. Requiring an exact quote makes every citation mechanically checkable. The cost:
@@ -172,7 +177,9 @@ and a note containing a prompt injection) are in `samples/`.
    improve its products.** That is acceptable for a demo with test documents and not acceptable for real
    users: production needs a paid tier with no-training terms (both providers offer one; switching is
    setting `OPENAI_API_KEY` or paying for Gemini, no code change), clear disclosure, or a self-hosted
-   model for the most sensitive customers. The free tier also has low per-minute limits. The app uses
+   model for the most sensitive customers. Groq's free tier answers first; its published free daily
+   limits are being reduced (reported 100 requests per model per day from 14 Dec 2026), after which more
+   questions fall through to Gemini. The free tiers also have low per-minute limits. The app uses
    Flash-Lite (higher free limit), switches to a second model on a 429 (quotas are per model), then
    waits and retries, and shows "at its rate limit, try again in a minute" rather than a generic
    error. Bulk uploads of long documents will still be slow on the free tier.

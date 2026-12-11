@@ -10,6 +10,7 @@ const json = (status: number, body: unknown) =>
 beforeEach(() => {
   process.env.OPENAI_API_KEY = 'sk-test';
   process.env.LLM_PROVIDER = 'openai';
+  delete process.env.GROQ_API_KEY;
 });
 afterEach(() => vi.unstubAllGlobals());
 const v = (x: number) => new Array<number>(1536).fill(x);
