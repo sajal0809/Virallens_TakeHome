@@ -31,7 +31,7 @@ export function createApp() {
     res.json({
       ok: true,
       provider: configured ? config.provider : 'missing',
-      answers: config.groqApiKey ? 'groq' : configured ? config.provider : 'missing',
+      answers: config.groqApiKey ? `groq:${config.groqChatModel}` : configured ? `${config.provider}:${config.chatModel}` : 'missing',
       googleSignIn,
     });
   });
