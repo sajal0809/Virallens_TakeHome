@@ -12,7 +12,8 @@ Answers must be grounded in the user's own documents, with citations they can ch
   (`src/index.ts` default-exports the app; `src/dev.ts` is the local server).
 - Postgres + pgvector on Neon. Migrations: `apps/api/src/migrations.ts`, auto-applied on first DB use (advisory lock) or via `npm run db:migrate`.
 - Private Vercel Blob for original files (local disk fallback in dev).
-- OpenAI for embeddings and answers, only through `apps/api/src/llm.ts`.
+- Gemini (free tier, used by the live demo) or OpenAI for embeddings and answers, only through
+  `apps/api/src/llm.ts` (plain fetch, no SDKs). Embeddings are always 1536-dim; `checkDims` enforces it.
 
 ## Non-negotiable product rules (from the user research in the brief)
 1. **A wrong answer is worse than no answer.** The model may only answer from retrieved

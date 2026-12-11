@@ -24,11 +24,26 @@ export const config = {
     }
     return new Uint8Array(hkdfSync('sha256', required('DATABASE_URL'), 'docchat', 'session-jwt-v1', 32));
   },
-  get openaiApiKey() {
-    return required('OPENAI_API_KEY');
+  /**
+   * Which model provider to use. Defaults to Gemini when only GEMINI_API_KEY is set
+   * (free tier), otherwise OpenAI. Override with LLM_PROVIDER=openai|gemini.
+   */
+  get provider(): 'openai' | 'gemini' {
+    const explicit = process.env.LLM_PROVIDER;
+    if (explicit === 'openai' || explicit === 'gemini') return explicit;
+    return process.env.GEMINI_API_KEY && !process.env.OPENAI_API_KEY ? 'gemini' : 'openai';
   },
-  chatModel: process.env.OPENAI_CHAT_MODEL || 'gpt-5.4-mini',
-  embeddingModel: process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small',
+  get apiKey() {
+    return this.provider === 'gemini' ? required('GEMINI_API_KEY') : required('OPENAI_API_KEY');
+  },
+  get chatModel() {
+    if (this.provider === 'gemini') return process.env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash';
+    return process.env.OPENAI_CHAT_MODEL || 'gpt-5.4-mini';
+  },
+  get embeddingModel() {
+    if (this.provider === 'gemini') return process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
+    return process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small';
+  },
   embeddingDimensions: 1536,
   /** When unset, uploads go to local disk (development only). */
   blobToken: process.env.BLOB_READ_WRITE_TOKEN || '',

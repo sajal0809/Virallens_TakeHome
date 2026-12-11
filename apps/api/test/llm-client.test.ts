@@ -1,20 +1,26 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 process.env.OPENAI_API_KEY = 'sk-test';
+process.env.LLM_PROVIDER = 'openai';
 const { embed, answerQuestion } = await import('../src/llm.js');
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+beforeEach(() => {
+  process.env.OPENAI_API_KEY = 'sk-test';
+  process.env.LLM_PROVIDER = 'openai';
+});
 afterEach(() => vi.unstubAllGlobals());
+const v = (x: number) => new Array<number>(1536).fill(x);
 
 describe('OpenAI REST client', () => {
   it('sends embeddings requests with model, dimensions and auth, and keeps input order', async () => {
     const fetchMock = vi.fn(async () =>
-      json(200, { data: [{ index: 1, embedding: [2] }, { index: 0, embedding: [1] }] }),
+      json(200, { data: [{ index: 1, embedding: v(2) }, { index: 0, embedding: v(1) }] }),
     );
     vi.stubGlobal('fetch', fetchMock);
-    expect(await embed(['a', 'b'])).toEqual([[1], [2]]);
+    expect((await embed(['a', 'b'])).map((e) => e[0])).toEqual([1, 2]);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://api.openai.com/v1/embeddings');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer sk-test');
@@ -29,9 +35,9 @@ describe('OpenAI REST client', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(json(429, { error: { message: 'slow down' } }))
-      .mockResolvedValueOnce(json(200, { data: [{ index: 0, embedding: [9] }] }));
+      .mockResolvedValueOnce(json(200, { data: [{ index: 0, embedding: v(9) }] }));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await embed(['x'])).toEqual([[9]]);
+    expect((await embed(['x']))[0]?.[0]).toBe(9);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 

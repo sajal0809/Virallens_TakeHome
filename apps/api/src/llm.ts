@@ -4,53 +4,78 @@ import type { SourceChunk } from './citations.js';
 import * as fake from './llm-fake.js';
 
 /**
- * FAKE_LLM=1 swaps OpenAI for a deterministic local stand-in so the full app can be
+ * FAKE_LLM=1 swaps the model provider for a deterministic local stand-in so the full app can be
  * exercised end to end without an API key (used for local UI testing). Refused in production.
  */
 const useFake = process.env.FAKE_LLM === '1';
 if (useFake && config.isProduction) throw new Error('FAKE_LLM must never be enabled in production');
 
 // ---------------------------------------------------------------------------
-// Minimal OpenAI REST client. We call two endpoints with fetch instead of using
-// the SDK: Vercel's TypeScript check resolved the SDK's types from its own build
-// tooling (a different version) and failed the build. Fewer moving parts, too.
+// Model providers, called with plain fetch (no SDKs): Vercel's TypeScript check
+// once resolved the OpenAI SDK's types from its own build tooling and failed the
+// build, and two providers x two endpoints is little code.
+//
+// - OpenAI: /v1/chat/completions and /v1/embeddings.
+// - Gemini (free tier): its OpenAI-compatible /chat/completions for answers, and
+//   its native batchEmbedContents for embeddings, which lets us request exactly
+//   1536 dimensions and separate document vs query embeddings.
 // ---------------------------------------------------------------------------
 
 const OPENAI_BASE = 'https://api.openai.com/v1';
-const MAX_ATTEMPTS = 4;
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const MAX_ATTEMPTS = 6;
+const MAX_WAIT_MS = 30_000;
 
 export class LlmError extends Error {
   constructor(
     message: string,
     public status: number,
+    public retryAfterMs?: number,
   ) {
     super(message);
   }
 }
 
-async function openaiPost<T>(path: string, body: unknown): Promise<T> {
+/** Free tiers rate-limit per minute; honour the server's hint when it gives one. */
+function retryDelayMs(res: Response, body: unknown): number | undefined {
+  const header = Number(res.headers.get('retry-after'));
+  if (Number.isFinite(header) && header > 0) return header * 1000;
+  // Gemini: error.details[].retryDelay = "17s"
+  const details = (body as { error?: { details?: { retryDelay?: string }[] } } | null)?.error?.details ?? [];
+  for (const d of details) {
+    const m = d.retryDelay?.match(/^(\d+(?:\.\d+)?)s$/);
+    if (m) return Number(m[1]) * 1000;
+  }
+  return undefined;
+}
+
+async function postJson<T>(url: string, headers: Record<string, string>, body: unknown): Promise<T> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    let wait = Math.min(MAX_WAIT_MS, 1000 * 2 ** attempt);
     try {
-      const res = await fetch(`${OPENAI_BASE}${path}`, {
+      const res = await fetch(url, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${config.openaiApiKey}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(90_000),
       });
       if (res.ok) return (await res.json()) as T;
       // Error bodies describe the request problem; they never contain our document text.
-      const detail = ((await res.json().catch(() => null)) as { error?: { message?: string } } | null)?.error?.message;
-      const error = new LlmError(`OpenAI ${path} failed (${res.status}): ${detail ?? res.statusText}`, res.status);
+      const errBody: unknown = await res.json().catch(() => null);
+      const detail = (errBody as { error?: { message?: string } } | null)?.error?.message;
+      const name = new URL(url).pathname.split('/').pop();
+      const error = new LlmError(`${config.provider} ${name} failed (${res.status}): ${detail ?? res.statusText}`, res.status);
       if (res.status !== 429 && res.status < 500) throw error; // not retryable
+      wait = Math.min(MAX_WAIT_MS, retryDelayMs(res, errBody) ?? wait);
       lastError = error;
     } catch (err) {
       if (err instanceof LlmError && err.status !== 429 && err.status < 500) throw err;
       lastError = err;
     }
-    if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, wait));
   }
-  throw lastError instanceof Error ? lastError : new Error('OpenAI request failed');
+  throw lastError instanceof Error ? lastError : new Error('Model request failed');
 }
 
 interface ChatMessage {
@@ -59,7 +84,7 @@ interface ChatMessage {
 }
 
 interface ChatResponse {
-  choices: { message: { content: string | null; refusal?: string | null } }[];
+  choices: { message: { content: string | null } }[];
 }
 
 async function chat(body: {
@@ -67,8 +92,35 @@ async function chat(body: {
   max_completion_tokens: number;
   response_format?: unknown;
 }): Promise<string | null> {
-  const res = await openaiPost<ChatResponse>('/chat/completions', { model: config.chatModel, ...body });
+  if (config.provider === 'gemini') {
+    const res = await postJson<ChatResponse>(
+      `${GEMINI_BASE}/openai/chat/completions`,
+      { Authorization: `Bearer ${config.apiKey}` },
+      {
+        model: config.chatModel,
+        messages: body.messages,
+        response_format: body.response_format,
+        // Gemini's compatibility layer uses max_tokens; thinking tokens count against it,
+        // so keep thinking low and leave headroom.
+        max_tokens: body.max_completion_tokens * 2,
+        reasoning_effort: 'low',
+      },
+    );
+    return stripJsonFence(res.choices[0]?.message.content ?? null);
+  }
+  const res = await postJson<ChatResponse>(
+    `${OPENAI_BASE}/chat/completions`,
+    { Authorization: `Bearer ${config.apiKey}` },
+    { model: config.chatModel, ...body },
+  );
   return res.choices[0]?.message.content ?? null;
+}
+
+/** Some compatibility layers wrap JSON in ```json fences; tolerate that. */
+function stripJsonFence(text: string | null): string | null {
+  if (!text) return text;
+  const m = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+  return m ? m[1]! : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,19 +129,45 @@ async function chat(body: {
 
 const EMBED_BATCH = 96;
 
-export async function embed(texts: string[]): Promise<number[][]> {
+/** `kind` matters for Gemini, which embeds queries and documents differently. */
+export async function embed(texts: string[], kind: 'document' | 'query' = 'document'): Promise<number[][]> {
   if (useFake) return texts.map(fake.embedding);
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += EMBED_BATCH) {
     const batch = texts.slice(i, i + EMBED_BATCH).map((t) => t.slice(0, 24_000));
-    const res = await openaiPost<{ data: { index: number; embedding: number[] }[] }>('/embeddings', {
-      model: config.embeddingModel,
-      input: batch,
-      dimensions: config.embeddingDimensions,
-    });
-    for (const item of res.data.sort((a, b) => a.index - b.index)) out.push(item.embedding);
+    if (config.provider === 'gemini') {
+      const model = `models/${config.embeddingModel}`;
+      const res = await postJson<{ embeddings: { values: number[] }[] }>(
+        `${GEMINI_BASE}/${model}:batchEmbedContents`,
+        { 'x-goog-api-key': config.apiKey },
+        {
+          requests: batch.map((text) => ({
+            model,
+            content: { parts: [{ text }] },
+            taskType: kind === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT',
+            outputDimensionality: config.embeddingDimensions,
+          })),
+        },
+      );
+      if (res.embeddings.length !== batch.length) throw new Error('Embedding count mismatch');
+      for (const e of res.embeddings) out.push(checkDims(e.values));
+    } else {
+      const res = await postJson<{ data: { index: number; embedding: number[] }[] }>(
+        `${OPENAI_BASE}/embeddings`,
+        { Authorization: `Bearer ${config.apiKey}` },
+        { model: config.embeddingModel, input: batch, dimensions: config.embeddingDimensions },
+      );
+      for (const item of res.data.sort((a, b) => a.index - b.index)) out.push(checkDims(item.embedding));
+    }
   }
   return out;
+}
+
+function checkDims(v: number[]): number[] {
+  if (v.length !== config.embeddingDimensions) {
+    throw new Error(`Embedding has ${v.length} dimensions, expected ${config.embeddingDimensions}`);
+  }
+  return v;
 }
 
 // ---------------------------------------------------------------------------

@@ -84,7 +84,7 @@ chatRouter.post('/chat', async (req, res) => {
     content = NOT_FOUND_NO_DOCS;
   } else {
     const searchQuery = await standaloneQuery(question, context.history);
-    const [queryEmbedding] = await embed([searchQuery]);
+    const [queryEmbedding] = await embed([searchQuery], 'query');
     const { sources } = await withUser(user.id, (db) =>
       retrieve(db, user.id, searchQuery, queryEmbedding!, { documentIds, limit: 10 }),
     );
