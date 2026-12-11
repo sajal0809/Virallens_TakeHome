@@ -37,8 +37,16 @@ export const config = {
     return this.provider === 'gemini' ? required('GEMINI_API_KEY') : required('OPENAI_API_KEY');
   },
   get chatModel() {
-    if (this.provider === 'gemini') return process.env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash';
+    if (this.provider === 'gemini') return process.env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash-lite';
     return process.env.OPENAI_CHAT_MODEL || 'gpt-5.4-mini';
+  },
+  /**
+   * Gemini free-tier quotas are per model, so on a 429 we try this second model
+   * before waiting. Empty string disables the fallback.
+   */
+  get chatFallbackModel(): string {
+    if (this.provider !== 'gemini') return '';
+    return process.env.GEMINI_FALLBACK_CHAT_MODEL ?? 'gemini-3.8-flash';
   },
   get embeddingModel() {
     if (this.provider === 'gemini') return process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';

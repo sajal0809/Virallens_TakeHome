@@ -49,9 +49,14 @@ function retryDelayMs(res: Response, body: unknown): number | undefined {
   return undefined;
 }
 
-async function postJson<T>(url: string, headers: Record<string, string>, body: unknown): Promise<T> {
+async function postJson<T>(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  maxAttempts = MAX_ATTEMPTS,
+): Promise<T> {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let wait = Math.min(MAX_WAIT_MS, 1000 * 2 ** attempt);
     try {
       const res = await fetch(url, {
@@ -73,7 +78,7 @@ async function postJson<T>(url: string, headers: Record<string, string>, body: u
       if (err instanceof LlmError && err.status !== 429 && err.status < 500) throw err;
       lastError = err;
     }
-    if (attempt < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, wait));
+    if (attempt < maxAttempts) await new Promise((r) => setTimeout(r, wait));
   }
   throw lastError instanceof Error ? lastError : new Error('Model request failed');
 }
@@ -93,19 +98,39 @@ async function chat(body: {
   response_format?: unknown;
 }): Promise<string | null> {
   if (config.provider === 'gemini') {
-    const res = await postJson<ChatResponse>(
-      `${GEMINI_BASE}/openai/chat/completions`,
-      { Authorization: `Bearer ${config.apiKey}` },
-      {
-        model: config.chatModel,
-        messages: body.messages,
-        response_format: body.response_format,
-        // Gemini's compatibility layer uses max_tokens; thinking tokens count against it,
-        // so keep thinking low and leave headroom.
-        max_tokens: body.max_completion_tokens * 2,
-        reasoning_effort: 'low',
-      },
-    );
+    const request = (model: string, attempts?: number) =>
+      postJson<ChatResponse>(
+        `${GEMINI_BASE}/openai/chat/completions`,
+        { Authorization: `Bearer ${config.apiKey}` },
+        {
+          model,
+          messages: body.messages,
+          response_format: body.response_format,
+          // Gemini's compatibility layer uses max_tokens; thinking tokens count against it,
+          // so keep thinking low and leave headroom.
+          max_tokens: body.max_completion_tokens * 2,
+          reasoning_effort: 'low',
+        },
+        attempts,
+      );
+    let res: ChatResponse;
+    const fallback = config.chatFallbackModel;
+    if (!fallback || fallback === config.chatModel) {
+      res = await request(config.chatModel);
+    } else {
+      // Free-tier quotas are per model: on a 429, switch models before waiting.
+      try {
+        res = await request(config.chatModel, 1);
+      } catch (err) {
+        if (!(err instanceof LlmError && err.status === 429)) throw err;
+        try {
+          res = await request(fallback, 1);
+        } catch (err2) {
+          if (!(err2 instanceof LlmError && err2.status === 429)) throw err2;
+          res = await request(config.chatModel); // both busy: wait and retry as usual
+        }
+      }
+    }
     return stripJsonFence(res.choices[0]?.message.content ?? null);
   }
   const res = await postJson<ChatResponse>(

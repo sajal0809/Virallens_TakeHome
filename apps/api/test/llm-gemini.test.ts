@@ -76,9 +76,30 @@ describe('Gemini provider (selected when only GEMINI_API_KEY is set)', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
     const body = JSON.parse(String(init.body));
-    expect(body.model).toBe('gemini-3.8-flash');
+    expect(body.model).toBe('gemini-3.5-flash-lite');
     expect(body.response_format.json_schema.strict).toBe(true);
     expect(body.max_tokens).toBeGreaterThan(0);
     expect(body.max_completion_tokens).toBeUndefined();
+  });
+
+  it('switches to the fallback model on a 429 before waiting', async () => {
+    const answer = { status: 'answered', answer: 'x', citations: [] };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(429, { error: { message: 'quota' } }))
+      .mockResolvedValueOnce(json(200, { choices: [{ message: { content: JSON.stringify(answer) } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await answerQuestion('q?', [], [])).toEqual(answer);
+    const models = fetchMock.mock.calls.map(
+      (c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)).model,
+    );
+    expect(models).toEqual(['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  });
+
+  it('does not fall back on non-rate-limit errors', async () => {
+    const fetchMock = vi.fn(async () => json(400, { error: { message: 'bad schema' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(answerQuestion('q?', [], [])).rejects.toThrow(/400/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

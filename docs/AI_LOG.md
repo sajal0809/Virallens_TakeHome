@@ -64,3 +64,11 @@ Each entry: what it did, how it was caught, what changed.
     someone else's project; ours had been given `virallens-docchat-hazel.vercel.app`. Caught
     because a second endpoint returned a JSON shape this codebase never produces. Lesson: read
     the assigned domain from the platform, never assume it from the project name.
+
+11. **"Bad request" on a rate limit.** The first live test on Gemini's free tier answered the
+    table question correctly, then the next question failed after 61 s of retries and the
+    user saw "Bad request": the generic error handler turned the provider's 429 into a 4xx
+    with a generic label. Unit tests had covered the retry logic, but not what the user sees
+    when retries run out. Caught by testing the deployed app with 12 simultaneous uploads.
+    Fixed by mapping provider errors to clear 503/502 messages, defaulting to Flash-Lite
+    (3x the free per-minute limit) and falling back to a second model on a 429.

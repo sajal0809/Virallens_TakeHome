@@ -1,7 +1,7 @@
 import { chunkDocument, embeddingText, type Chunk } from './chunk.js';
 import type { AllowedMimeType } from './config.js';
 import { toVector, withUser } from './db.js';
-import { briefDocument, embed } from './llm.js';
+import { briefDocument, embed, LlmError } from './llm.js';
 import { parseDocument, UnreadableDocumentError } from './parse.js';
 import { readFileBytes } from './storage.js';
 
@@ -72,7 +72,9 @@ export async function ingestDocument(userId: string, documentId: string): Promis
     const message =
       err instanceof UnreadableDocumentError
         ? err.message
-        : 'Processing failed. Please try uploading the file again.';
+        : err instanceof LlmError && err.status === 429
+          ? 'The AI service is at its rate limit. Wait a minute, then click Retry.'
+          : 'Processing failed. Please try uploading the file again.';
     if (!(err instanceof UnreadableDocumentError)) {
       // Log the failure without document content.
       console.error('ingest failed', { documentId, error: err instanceof Error ? err.message : String(err) });

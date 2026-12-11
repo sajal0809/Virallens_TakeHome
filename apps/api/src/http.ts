@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { requireJsonForMutations } from './auth.js';
 import { config } from './config.js';
+import { LlmError } from './llm.js';
 import { usingBlob } from './storage.js';
 import { authRouter } from './routes/auth.js';
 import { chatRouter } from './routes/chat.js';
@@ -42,6 +43,19 @@ export function createApp() {
 
   // Express 5 forwards rejected promises here. Never echo internals or document text.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof LlmError) {
+      // Provider errors carry quota/auth details, never document text; log them for operators.
+      console.error('model provider error', { status: err.status, error: err.message });
+      if (res.headersSent) return;
+      if (err.status === 429) {
+        res.status(503).json({
+          error: 'The AI service is at its rate limit right now. Please wait a minute and try again.',
+        });
+      } else {
+        res.status(502).json({ error: 'The AI service returned an error. Please try again.' });
+      }
+      return;
+    }
     const status = typeof err === 'object' && err && 'status' in err ? Number(err.status) : 500;
     if (status >= 500) {
       console.error('request failed', { error: err instanceof Error ? err.message : String(err) });

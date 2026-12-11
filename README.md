@@ -67,7 +67,8 @@ Two Vercel projects from this one repo:
    - Environment variable: **one** model key. `GEMINI_API_KEY` (free tier, from aistudio.google.com) or
      `OPENAI_API_KEY`. The provider is picked from whichever is set (`LLM_PROVIDER` forces one).
      Optional: `JWT_SECRET` (`openssl rand -base64 48`); if unset, the session key is derived from `DATABASE_URL`.
-   - Optional model overrides: `GEMINI_CHAT_MODEL` (default `gemini-3.8-flash`), `GEMINI_EMBEDDING_MODEL`
+   - Optional model overrides: `GEMINI_CHAT_MODEL` (default `gemini-3.5-flash-lite`, with
+     `GEMINI_FALLBACK_CHAT_MODEL` = `gemini-3.8-flash` tried on a rate limit), `GEMINI_EMBEDDING_MODEL`
      (`gemini-embedding-001`), `OPENAI_CHAT_MODEL` (`gpt-5.4-mini`), `OPENAI_EMBEDDING_MODEL` (`text-embedding-3-small`).
 2. **Tables are created automatically** the first time the API touches the database (migrations are
    embedded in `apps/api/src/migrations.ts` and guarded by a Postgres advisory lock, so concurrent cold
@@ -162,8 +163,10 @@ and a note containing a prompt injection) are in `samples/`.
    improve its products.** That is acceptable for a demo with test documents and not acceptable for real
    users: production needs a paid tier with no-training terms (both providers offer one; switching is
    setting `OPENAI_API_KEY` or paying for Gemini, no code change), clear disclosure, or a self-hosted
-   model for the most sensitive customers. The free tier also has low per-minute limits: the app waits
-   and retries on 429s, but bulk uploads of long documents will be slow.
+   model for the most sensitive customers. The free tier also has low per-minute limits. The app uses
+   Flash-Lite (higher free limit), switches to a second model on a 429 (quotas are per model), then
+   waits and retries, and shows "at its rate limit, try again in a minute" rather than a generic
+   error. Bulk uploads of long documents will still be slow on the free tier.
 4. **Prompt injection.** Delimiting, flagging and instructions reduce it, but no prompt fully prevents a
    crafted document from influencing an answer. Verification limits the damage (it can't invent a quote),
    but the model could still misrepresent real text.
