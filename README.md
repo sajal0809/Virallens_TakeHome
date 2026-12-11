@@ -4,7 +4,7 @@ Sign up, upload contracts, policies, manuals or reports (PDF, Word, text, Markdo
 questions in plain language. Every answer quotes the exact passage and page it came from. If the
 answer isn't in your documents, the app says so instead of guessing.
 
-**Live app:** _add your Vercel URL here_ · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · OpenAI
+**Live app:** https://virallens-docchat-hazel.vercel.app · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · OpenAI
 
 ---
 
