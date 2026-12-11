@@ -81,11 +81,9 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       if (Date.now() - started > START_NEW_BATCH_MS) throw new IngestPausedError(done.size, chunks.length);
       let vectors: number[][];
       try {
-        vectors = await embed(
-          batch.map((c) => embeddingText(doc.title, c)),
-          'document',
-          { maxAttempts: 4 },
-        );
+        // Full retries: each waits as long as the provider asks (capped at 30 s), so a run
+        // keeps indexing through per-minute limits until its time budget is used.
+        vectors = await embed(batch.map((c) => embeddingText(doc.title, c)));
       } catch (err) {
         if (err instanceof LlmError && err.status === 429) throw new IngestPausedError(done.size, chunks.length);
         throw err;
@@ -127,7 +125,7 @@ export async function ingestDocument(userId: string, documentId: string): Promis
   } catch (err) {
     const message =
       err instanceof IngestPausedError
-        ? `Indexed ${err.done} of ${err.total} sections so far. It carries on automatically in about a minute (free AI tier limits).`
+        ? `Indexed ${err.done} of ${err.total} sections so far. It carries on automatically (free AI tier limits).`
         : err instanceof UnreadableDocumentError
         ? err.message
         : err instanceof LlmError && err.status === 429

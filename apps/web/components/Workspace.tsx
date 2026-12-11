@@ -74,7 +74,7 @@ export function Workspace({ user }: { user: User }) {
   );
 
   // A long document whose indexing paused at the free tier's per-minute limit carries
-  // on by itself after a minute, from where it stopped (finished batches are kept).
+  // on by itself shortly after, from where it stopped (finished batches are kept).
   const resuming = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const paused = (documents ?? []).flatMap((d) => [d, ...(d.pendingVersion ? [d.pendingVersion] : [])]).filter((d) => d.autoResume);
@@ -87,7 +87,7 @@ export function Workspace({ user }: { user: User }) {
             resuming.current.delete(d.id);
             void refreshDocuments();
           });
-      }, 60_000);
+      }, 20_000);
       resuming.current.set(d.id, timer);
     }
   }, [documents, refreshDocuments]);
