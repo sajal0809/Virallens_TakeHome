@@ -177,4 +177,14 @@ drop index users_email_key;
 create unique index users_verified_email_key on users (lower(email)) where google_sub is not null;
 `,
   },
+  {
+    name: '003_likely_versions.sql',
+    sql: String.raw`
+-- A document uploaded as new that looks like a newer version of one the user
+-- already has (same name or mostly the same text). The user then chooses to
+-- replace the old document or keep both; keep_separate records "keep both".
+alter table documents add column likely_version_of uuid;
+alter table documents add column keep_separate boolean not null default false;
+`,
+  },
 ];

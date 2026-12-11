@@ -60,14 +60,20 @@ run('database behaviour', () => {
     await db?.getPool().end();
   });
 
-  async function upload(userId: string, text: string, familyId?: string, version = 1) {
+  async function upload(
+    userId: string,
+    text: string,
+    familyId?: string,
+    version = 1,
+    names: { title: string; fileName: string } = { title: 'Fee schedule', fileName: 'fees.txt' },
+  ) {
     const pathname = `${storage.userPrefix(userId)}${Math.random().toString(36).slice(2)}.txt`;
     await storage.writeLocalFile(pathname, new TextEncoder().encode(text));
     const id = await db.withUser(userId, async (c) => {
       const { rows } = await c.query<{ id: string }>(
         `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname)
-         values ($1, coalesce($2, gen_random_uuid()), $3, 'Fee schedule', 'fees.txt', 'text/plain', 10, $4) returning id`,
-        [userId, familyId ?? null, version, pathname],
+         values ($1, coalesce($2, gen_random_uuid()), $3, $5, $6, 'text/plain', 10, $4) returning id`,
+        [userId, familyId ?? null, version, pathname, names.title, names.fileName],
       );
       return rows[0]!.id;
     });
@@ -164,5 +170,65 @@ run('database behaviour', () => {
       c.query<{ status: string; error: string }>('select status, error from documents where id = $1', [id]),
     );
     expect(doc.rows[0]).toMatchObject({ status: 'failed', error: 'This document contains no text.' });
+  });
+
+  it('flags a re-upload with a new name as a likely version, and merging makes it the only one searched', async () => {
+    const policy = (limit: number) =>
+      `Travel policy. Employees must submit expense claims within 30 days of travel. Hotel per night EUR ${limit}. ` +
+      'Economy class is required for flights under six hours. Meals are reimbursed up to EUR 60 per day with receipts.';
+    const user = '00000000-0000-4000-8000-0000000000c1';
+    await admin.query(`insert into users (id, email, password_hash) values ($1, 'c@x.test', 'x')`, [user]);
+    const oldId = await upload(user, policy(150), undefined, 1, { title: 'travel policy', fileName: 'travel-policy.pdf' });
+    const other = await upload(user, 'Acme Freight GmbH invoices are payable within 45 days of delivery to Northwind.', undefined, 1, {
+      title: 'acme msa',
+      fileName: 'acme-msa.docx',
+    });
+    const newId = await upload(user, policy(180), undefined, 1, { title: 'expenses 2026', fileName: 'expenses-2026.pdf' });
+
+    const flags = await db.withUser(user, (c) =>
+      c.query<{ id: string; likely_version_of: string | null; family_id: string }>(
+        'select id, likely_version_of, family_id from documents where user_id = $1',
+        [user],
+      ),
+    );
+    const byId = new Map(flags.rows.map((r) => [r.id, r]));
+    expect(byId.get(newId)!.likely_version_of).toBe(byId.get(oldId)!.family_id); // same text, different name
+    expect(byId.get(other)!.likely_version_of).toBeNull();
+
+    // Until the user chooses, both answer, and each source carries its upload date.
+    const before = await search(user, 'hotel per night');
+    const beforeIds = before.sources.map((s) => s.documentId);
+    expect(beforeIds).toContain(oldId);
+    expect(beforeIds).toContain(newId);
+    expect(before.sources[0]!.uploadedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    const result = await db.withUser(user, (c) => ingest.mergeIntoFamily(c, user, newId, byId.get(oldId)!.family_id));
+    expect(result).toBe('ok');
+    const after = await search(user, 'hotel per night');
+    expect(after.sources.map((s) => s.documentId)).not.toContain(oldId);
+    expect(after.sources.find((s) => s.documentId === newId)!.content).toContain('EUR 180');
+    const merged = await db.withUser(user, (c) =>
+      c.query('select version, is_current, title, likely_version_of from documents where id = $1', [newId]),
+    );
+    expect(merged.rows[0]).toMatchObject({ version: 2, is_current: true, title: 'travel policy', likely_version_of: null });
+    const oldChunks = await db.withUser(user, (c) =>
+      c.query('select count(*)::int as n from chunks where document_id = $1', [oldId]),
+    );
+    expect(oldChunks.rows[0].n).toBe(0);
+  });
+
+  it('refuses to merge into another user\'s document or a document into itself', async () => {
+    const mine = await upload(alice, 'A short standalone note about parking at the Rotterdam office.', undefined, 1, {
+      title: 'parking note',
+      fileName: 'parking.txt',
+    });
+    const bobsDoc = await upload(bob, 'Bob keeps his own notes here.', undefined, 1, { title: 'bob notes', fileName: 'bob.txt' });
+    const familyOf = async (userId: string, id: string) =>
+      (await db.withUser(userId, (c) => c.query('select family_id from documents where id = $1', [id]))).rows[0].family_id;
+    const bobsFamily = await familyOf(bob, bobsDoc);
+    const myFamily = await familyOf(alice, mine);
+    expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, mine, bobsFamily))).toBe('not_found');
+    expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, mine, myFamily))).toBe('conflict');
+    expect(await db.withUser(alice, (c) => ingest.mergeIntoFamily(c, alice, bobsDoc, myFamily))).toBe('not_found');
   });
 });

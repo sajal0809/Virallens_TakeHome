@@ -14,7 +14,7 @@ answer isn't in your documents, the app says so instead of guessing.
 |---|---|
 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | The model must attach a **verbatim quote** to every source it cites. The server checks each quote against the stored text and **drops any citation it can't find**. If no citation survives, the user sees "No verified answer" and the raw passages, never a confident-sounding guess. Citations show document, version and the **exact page the quote is on**, with a link that opens the original at that page. |
 | "My documents are private. Nobody else should ever see them, or anything taken from them." | Sign-in is **Google only**, so every account's email is verified by Google; nobody can register as someone else. Then two independent layers: every query filters by user, **and** Postgres Row Level Security is *forced* on every user table, scoped per transaction. A query that forgets its `WHERE` clause still returns nothing from another account (there's a test for exactly that). Files live in a **private** Blob store under a per-user prefix; upload tokens only allow that prefix. No document text is logged. |
-| "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. |
+| "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. People don't always use that button, so a normal upload is checked too: a file whose **name** matches an existing document ("travel-policy-v2.pdf" vs "travel policy v1") gets a prompt *before* uploading, "looks like a newer version of travel policy v1: Replace it, or keep both?", and a file whose **text** mostly matches one (under any name) gets the same choice on the document once it's processed. |
 | "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. Scanned pages without a text layer are flagged instead of silently ignored. |
 | "Half my documents were written by other people. I don't always know what's in them." | Every upload gets a short **"What's in it"** overview and suggested questions. Document text is treated as untrusted data. If a document contains text that tries to instruct an AI ("ignore previous instructions…"), the app flags it, and the answering prompt never follows it. |
 | "When I delete something, I expect it to be gone." | Deleting removes **all versions**, all chunks and embeddings, and the stored files. Chat answers that quoted the document are **redacted** by a database trigger. The file deletion runs *inside* the database transaction, so if storage fails, nothing is deleted and the user can retry, rather than being told "deleted" while a copy remains. |
@@ -97,6 +97,7 @@ production) a deterministic stand-in replaces the model provider, so the whole f
 npm test                                                 # parser, chunker, citation verification
 TEST_DATABASE_URL=postgres://... npm test                # + RLS isolation, versioning, deletion on real Postgres
 python3 e2e/run.py                                       # browser (API with DEV_LOGIN=1): two users, upload, ask, replace, delete
+python3 e2e/versions.py                                  # browser: a new version uploaded with the normal Upload button
 ```
 The database tests must use a role that is **not a superuser**, because superusers bypass RLS and would hide bugs.
 Sample documents (a 3-page report with tables and running headers, two policy versions, a Word contract,
@@ -142,6 +143,13 @@ and a note containing a prompt injection) are in `samples/`.
   shown with a Retry button; a stale "processing" state turns into "failed" after 10 minutes.
 - **Versions as families.** One logical document, many versions, exactly one current (enforced by a
   partial unique index). Old versions keep their metadata for history but lose their searchable text.
+- **Detect re-uploads, but let the user decide.** Uploading a new version with the plain Upload button is
+  the most likely way to end up with answers from an old version, so it's caught two ways: matching names
+  (version numbers, dates, "final", "copy" ignored) before upload, and matching wording (share of 5-word
+  phrases, ≥ 50 %) after processing. The app asks instead of replacing automatically, because a wrong
+  guess would silently stop a document you meant to keep from being searched. Until the user answers the
+  after-processing question, both are searched, and every source the model sees carries its upload date
+  so that if they disagree the answer says which is newer.
 - **Redact, don't delete, chat history on document deletion.** The question stays so the conversation
   still makes sense; the answer text and quotes are removed.
 
@@ -186,9 +194,13 @@ and a note containing a prompt injection) are in `samples/`.
 4. **Prompt injection.** Delimiting, flagging and instructions reduce it, but no prompt fully prevents a
    crafted document from influencing an answer. Verification limits the damage (it can't invent a quote),
    but the model could still misrepresent real text.
-5. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
+5. **A re-upload that isn't recognised.** If a new version has a different name *and* was rewritten
+   heavily (under half its 5-word phrases shared), it's treated as a separate document and both are
+   searched; the answer then shows both sources with their upload dates. "Upload new version" is the
+   reliable path, and it's on every document.
+6. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
    per-user quotas and rate limits before a public launch.
-6. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
+7. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
    retry, but they can't be processed until ingestion moves to a queue.
 
 ## AI setup

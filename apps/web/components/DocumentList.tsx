@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { ACCEPT, api, formatBytes, type DocumentItem, type User } from '@/lib/api';
 import { uploadDocument, validateFile } from '@/lib/upload';
+import { findNameMatch } from '@/lib/versions';
 
 interface PendingUpload {
   key: string;
@@ -11,6 +12,13 @@ interface PendingUpload {
   progress: number;
   error?: string;
   replacesFamilyId?: string;
+}
+
+/** A file whose name matches an existing document: replace it, or keep both? */
+interface VersionQuestion {
+  key: string;
+  file: File;
+  match: DocumentItem;
 }
 
 interface Props {
@@ -26,16 +34,24 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [dragging, setDragging] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<VersionQuestion[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   function patch(key: string, change: Partial<PendingUpload>) {
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...change } : u)));
   }
 
-  async function startUploads(files: File[], replacesFamilyId?: string) {
+  async function startUploads(files: File[], replacesFamilyId?: string, keepSeparate?: boolean) {
     for (const file of files) {
       const key = `${file.name}-${Date.now()}-${Math.random()}`;
       const invalid = validateFile(file);
+      // Same name as a document we already have: almost always a newer version. Ask before
+      // uploading, because two versions side by side would both answer questions.
+      const match = !invalid && !replacesFamilyId && !keepSeparate && documents ? findNameMatch(file.name, documents) : null;
+      if (match) {
+        setQuestions((list) => [...list, { key, file, match }]);
+        continue;
+      }
       setUploads((list) => [
         ...list,
         invalid
@@ -47,6 +63,7 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
         try {
           await uploadDocument(file, user, {
             replacesFamilyId,
+            keepSeparate,
             onProgress: (pct) => {
               patch(key, { progress: pct, stage: pct >= 100 ? 'processing' : 'uploading' });
             },
@@ -116,6 +133,40 @@ export function DocumentList({ user, documents, scope, onScope, onChanged, onDel
         Drop files here or <span className="text-accent font-medium">browse</span>
         <div className="text-xs text-stone-400 mt-1">PDF, DOCX, TXT, MD · up to 50 MB</div>
       </div>
+
+      {questions.length > 0 && (
+        <ul className="mt-3 space-y-2">
+          {questions.map((q) => {
+            const answer = (choice: 'replace' | 'keep' | 'cancel') => {
+              setQuestions((list) => list.filter((x) => x.key !== q.key));
+              if (choice === 'replace') void startUploads([q.file], q.match.familyId);
+              if (choice === 'keep') void startUploads([q.file], undefined, true);
+            };
+            return (
+              <li key={q.key} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
+                <p>
+                  <strong className="break-all">{q.file.name}</strong> looks like a newer version of{' '}
+                  <strong>{q.match.title}</strong>. Replace it, or keep both?
+                </p>
+                <p className="text-xs text-amber-900/80 mt-1">
+                  Replacing keeps the old file in the version history, but answers then come only from the new one.
+                </p>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  <button onClick={() => answer('replace')} className="rounded-md bg-accent text-white px-3 py-1.5 text-xs font-medium">
+                    Replace {q.match.title}
+                  </button>
+                  <button onClick={() => answer('keep')} className="rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium">
+                    Keep both
+                  </button>
+                  <button onClick={() => answer('cancel')} className="px-2 py-1.5 text-xs text-stone-600 hover:text-ink">
+                    Cancel
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       {uploads.length > 0 && (
         <ul className="mt-3 space-y-2">
@@ -239,6 +290,24 @@ function DocumentRow({
     }
   }
 
+  async function resolveLikelyVersion(choice: 'replace' | 'keep') {
+    if (!doc.likelyVersionOf) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (choice === 'replace') {
+        await api(`/api/documents/${doc.id}/merge`, { method: 'POST', json: { intoFamilyId: doc.likelyVersionOf.familyId } });
+      } else {
+        await api(`/api/documents/${doc.id}/keep-separate`, { method: 'POST', json: {} });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Please try again.');
+    } finally {
+      setBusy(false);
+      await onChanged();
+    }
+  }
+
   const pending = doc.pendingVersion;
 
   return (
@@ -255,6 +324,31 @@ function DocumentRow({
           {pending && pending.status === 'failed' && ` · v${pending.version} failed`}
         </div>
       </button>
+
+      {doc.likelyVersionOf && (
+        <div className="mx-3 mb-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
+          <p>
+            This looks like a newer version of <strong>{doc.likelyVersionOf.title}</strong>. Both are searched until you choose.
+          </p>
+          <div className="flex flex-wrap gap-2 mt-1.5">
+            <button
+              onClick={() => void resolveLikelyVersion('replace')}
+              disabled={busy}
+              className="rounded-md bg-accent text-white px-2.5 py-1 font-medium disabled:opacity-60"
+            >
+              Replace {doc.likelyVersionOf.title}
+            </button>
+            <button
+              onClick={() => void resolveLikelyVersion('keep')}
+              disabled={busy}
+              className="rounded-md border border-amber-300 bg-white px-2.5 py-1 font-medium disabled:opacity-60"
+            >
+              Keep both
+            </button>
+          </div>
+          {error && !expanded && <p className="text-red-700 mt-1">{error}</p>}
+        </div>
+      )}
 
       {expanded && (
         <div className="px-3 pb-3 space-y-3 text-sm border-t border-stone-100 pt-3">

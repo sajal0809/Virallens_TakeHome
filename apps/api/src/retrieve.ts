@@ -13,6 +13,7 @@ interface Row {
   content: string;
   similarity: number;
   score: number;
+  uploaded_at: Date | string | null;
 }
 
 export interface RetrievalResult {
@@ -73,7 +74,7 @@ export async function retrieve(
              coalesce(1.0 / (60 + vec.rnk), 0) + coalesce(1.0 / (60 + kw.rnk), 0) as score
         from vec full outer join kw on kw.id = vec.id
     )
-    select c.id, c.document_id, d.title, d.version, c.page_start, c.page_end, c.section, c.line_pages, c.content,
+    select c.id, c.document_id, d.title, d.version, d.created_at as uploaded_at, c.page_start, c.page_end, c.section, c.line_pages, c.content,
            1 - (c.embedding <=> $2::vector) as similarity, f.score
       from fused f
       join chunks c on c.id = f.id
@@ -97,6 +98,7 @@ export async function retrieve(
       section: r.section,
       linePages: r.line_pages ?? [],
       content: r.content,
+      uploadedAt: r.uploaded_at ? new Date(r.uploaded_at).toISOString().slice(0, 10) : undefined,
     })),
   };
 }

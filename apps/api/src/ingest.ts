@@ -4,6 +4,7 @@ import { toVector, withUser } from './db.js';
 import { briefDocument, embed, LlmError } from './llm.js';
 import { parseDocument, UnreadableDocumentError } from './parse.js';
 import { readFileBytes } from './storage.js';
+import { contentOverlap, familyTitle, LIKELY_VERSION_OVERLAP, sameDocumentName, shingles } from './versions.js';
 
 const MAX_CHUNKS = 4000; // ~6M characters; keeps a single ingestion inside the function time limit
 
@@ -68,6 +69,10 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       );
       await promoteVersion(db, documentId);
     });
+    await flagLikelyVersion(userId, documentId, doc.title, chunks, vectors).catch((err: unknown) => {
+      // Only a hint for the user; never fail an upload over it. No document text in logs.
+      console.error('version check failed', { documentId, error: err instanceof Error ? err.message : String(err) });
+    });
   } catch (err) {
     const message =
       err instanceof UnreadableDocumentError
@@ -116,10 +121,110 @@ async function insertChunks(
 }
 
 /**
+ * Turn a standalone document into the next version of another family, then
+ * promote it (which deletes the old version's chunks in this same transaction).
+ */
+export async function mergeIntoFamily(
+  db: import('./db.js').Db,
+  userId: string,
+  documentId: string,
+  intoFamilyId: string,
+): Promise<'ok' | 'not_found' | 'not_ready' | 'conflict'> {
+  const { rows } = await db.query<{ family_id: string; status: string; versions: number }>(
+    `select d.family_id, d.status,
+            (select count(*)::int from documents f where f.family_id = d.family_id) as versions
+       from documents d where d.id = $1 and d.user_id = $2 for update`,
+    [documentId, userId],
+  );
+  const doc = rows[0];
+  if (!doc) return 'not_found';
+  if (doc.status !== 'ready') return 'not_ready';
+  if (doc.versions > 1 || doc.family_id === intoFamilyId) return 'conflict';
+  const { rows: target } = await db.query<{ max: number | null; title: string | null }>(
+    `select max(version) as max,
+            (array_agg(title order by is_current desc, version desc))[1] as title
+       from documents where family_id = $1 and user_id = $2`,
+    [intoFamilyId, userId],
+  );
+  if (target[0]?.max == null) return 'not_found';
+  // Off first: a family may have only one current version (unique index).
+  await db.query(
+    `update documents
+        set family_id = $2, version = $3, title = $4, is_current = false,
+            likely_version_of = null, keep_separate = false, updated_at = now()
+      where id = $1`,
+    [documentId, intoFamilyId, target[0].max + 1, familyTitle(target[0].title ?? '')],
+  );
+  await promoteVersion(db, documentId);
+  return 'ok';
+}
+
+const COMPARE_CHUNKS = 60; // ~90K characters from the start of each document is plenty to compare
+
+/**
+ * A document uploaded as new (not as a new version) may still be a newer version
+ * of one the user already has. If its name matches, or most of its wording
+ * appears in another current document, record that so the app can offer to
+ * replace the old one. Until the user decides, both stay searchable and the
+ * answer prompt shows each source's upload date.
+ */
+async function flagLikelyVersion(
+  userId: string,
+  documentId: string,
+  title: string,
+  chunks: Chunk[],
+  vectors: number[][],
+): Promise<void> {
+  await withUser(userId, async (db) => {
+    const { rows: self } = await db.query<{ family_id: string; file_name: string; keep_separate: boolean; versions: number }>(
+      `select d.family_id, d.file_name, d.keep_separate,
+              (select count(*)::int from documents f where f.family_id = d.family_id) as versions
+         from documents d where d.id = $1 and d.user_id = $2`,
+      [documentId, userId],
+    );
+    const me = self[0];
+    if (!me || me.keep_separate || me.versions > 1) return; // a deliberate new version, or the user said keep both
+
+    // Candidates: the user's other current documents, closest in meaning first.
+    const centre = meanVector(vectors.slice(0, COMPARE_CHUNKS));
+    const { rows: candidates } = await db.query<{ id: string; family_id: string; title: string; file_name: string }>(
+      `select d.id, d.family_id, d.title, d.file_name
+         from documents d join chunks c on c.document_id = d.id
+        where d.user_id = $1 and c.user_id = $1 and d.is_current and d.status = 'ready' and d.family_id <> $2
+        group by d.id
+        order by avg(c.embedding) <=> $3::vector
+        limit 5`,
+      [userId, me.family_id, toVector(centre)],
+    );
+    const mine = shingles(chunks.slice(0, COMPARE_CHUNKS).map((c) => c.content).join('\n'));
+    let best: { familyId: string; score: number } | null = null;
+    for (const c of candidates) {
+      const nameMatch = sameDocumentName(title, c.title) || sameDocumentName(me.file_name, c.file_name);
+      const { rows: text } = await db.query<{ content: string }>(
+        'select content from chunks where document_id = $1 order by chunk_index limit $2',
+        [c.id, COMPARE_CHUNKS],
+      );
+      const overlap = contentOverlap(mine, shingles(text.map((t) => t.content).join('\n')));
+      const score = Math.max(overlap, nameMatch ? 1 : 0);
+      if (score >= LIKELY_VERSION_OVERLAP && (!best || score > best.score)) best = { familyId: c.family_id, score };
+    }
+    if (best) {
+      await db.query('update documents set likely_version_of = $2 where id = $1', [documentId, best.familyId]);
+    }
+  });
+}
+
+function meanVector(vectors: number[][]): number[] {
+  const out = new Array<number>(vectors[0]?.length ?? 0).fill(0);
+  for (const v of vectors) for (let i = 0; i < out.length; i++) out[i]! += v[i]! / vectors.length;
+  return out;
+}
+
+/**
  * Make `documentId` the current version of its family and remove every other
  * version's chunks, atomically (we are inside withUser's transaction).
  */
-async function promoteVersion(db: import('./db.js').Db, documentId: string) {
+export async function promoteVersion(db: import('./db.js').Db, documentId: string) {
   const { rows } = await db.query<{ family_id: string }>(
     'select family_id from documents where id = $1 for update',
     [documentId],

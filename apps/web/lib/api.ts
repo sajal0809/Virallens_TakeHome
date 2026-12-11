@@ -31,7 +31,9 @@ export interface DocumentItem {
   suggestedQuestions: string[];
   warnings: string[];
   createdAt: string;
-  pendingVersion: Omit<DocumentItem, 'pendingVersion' | 'versions'> | null;
+  pendingVersion: Omit<DocumentItem, 'pendingVersion' | 'versions' | 'likelyVersionOf'> | null;
+  /** Uploaded as new, but looks like a newer version of this document. */
+  likelyVersionOf: { familyId: string; title: string } | null;
   versions: DocumentVersion[];
 }
 

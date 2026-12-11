@@ -11,6 +11,8 @@ export interface SourceChunk {
   /** Page of each line of content; see Chunk.linePages. */
   linePages: (number | null)[];
   content: string;
+  /** Upload date (YYYY-MM-DD), so the model can say which of two disagreeing documents is newer. */
+  uploadedAt?: string;
 }
 
 export interface ModelCitation {

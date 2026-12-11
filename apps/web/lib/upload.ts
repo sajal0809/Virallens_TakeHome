@@ -22,7 +22,7 @@ export function validateFile(file: File): string | null {
 export async function uploadDocument(
   file: File,
   user: User,
-  opts: { replacesFamilyId?: string; onProgress?: (pct: number) => void } = {},
+  opts: { replacesFamilyId?: string; keepSeparate?: boolean; onProgress?: (pct: number) => void } = {},
 ): Promise<DocumentItem> {
   const mimeType = mimeTypeFor(file)!;
   const safeName = file.name.replace(/[^\w.\- ]+/g, '_');
@@ -58,6 +58,7 @@ export async function uploadDocument(
       mimeType,
       sizeBytes: file.size,
       replacesFamilyId: opts.replacesFamilyId,
+      keepSeparate: opts.keepSeparate,
     },
   });
   return document;

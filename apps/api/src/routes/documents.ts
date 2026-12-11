@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { requireUser, userOf } from '../auth.js';
 import { ALLOWED_MIME_TYPES, config } from '../config.js';
 import { withUser } from '../db.js';
-import { ingestDocument } from '../ingest.js';
+import { ingestDocument, mergeIntoFamily } from '../ingest.js';
+import { familyTitle } from '../versions.js';
 import { deleteFiles, isOwnPathname, openFileStream, usingBlob, userPrefix, writeLocalFile } from '../storage.js';
 
 export const documentsRouter = Router();
@@ -19,7 +20,7 @@ const DOCUMENT_COLUMNS = `
        then 'Processing was interrupted. Retry or delete this upload.' else error end as error,
   case when status = 'processing' and updated_at < now() - interval '${STALE_PROCESSING_MINUTES} minutes'
        then 'failed' else status end as display_status,
-  page_count, chunk_count, summary, suggested_questions, warnings, created_at`;
+  page_count, chunk_count, summary, suggested_questions, warnings, likely_version_of, created_at`;
 
 // ---------------------------------------------------------------------------
 // Upload step 1: a short-lived token that only permits uploading into the
@@ -75,6 +76,8 @@ const createSchema = z.object({
   sizeBytes: z.number().int().positive().max(config.maxUploadBytes),
   /** Set to upload a new version of an existing document. */
   replacesFamilyId: z.string().uuid().optional(),
+  /** The user was told this looks like another document's new version and chose to keep both. */
+  keepSeparate: z.boolean().optional(),
 });
 
 documentsRouter.post('/documents', async (req, res) => {
@@ -105,13 +108,13 @@ documentsRouter.post('/documents', async (req, res) => {
       if (rows[0]?.max == null) return null;
       familyId = input.replacesFamilyId;
       version = rows[0].max + 1;
-      title = rows[0].title ?? title;
+      title = familyTitle(rows[0].title ?? title);
     }
     const { rows } = await db.query<{ id: string }>(
-      `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname)
-       values ($1, coalesce($2, gen_random_uuid()), $3, $4, $5, $6, $7, $8)
+      `insert into documents (user_id, family_id, version, title, file_name, mime_type, size_bytes, blob_pathname, keep_separate)
+       values ($1, coalesce($2, gen_random_uuid()), $3, $4, $5, $6, $7, $8, $9)
        returning id`,
-      [user.id, familyId, version, title, input.fileName, input.mimeType, input.sizeBytes, input.pathname],
+      [user.id, familyId, version, title, input.fileName, input.mimeType, input.sizeBytes, input.pathname, input.keepSeparate ?? false],
     );
     return rows[0]?.id ?? null;
   });
@@ -148,6 +151,57 @@ documentsRouter.post('/documents/:id/retry', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// A document uploaded as new turned out to be a newer version of another one.
+// Merge: it becomes that document's next version, which deletes the old
+// version's searchable text in the same transaction (see promoteVersion), and
+// answers that cited the old version are then shown as outdated.
+// ---------------------------------------------------------------------------
+const mergeSchema = z.object({ intoFamilyId: z.string().uuid() });
+
+documentsRouter.post('/documents/:id/merge', async (req, res) => {
+  const user = userOf(req);
+  const id = z.string().uuid().safeParse(req.params.id);
+  const body = mergeSchema.safeParse(req.body);
+  if (!id.success || !body.success) {
+    res.status(400).json({ error: 'Invalid input' });
+    return;
+  }
+  const result = await withUser(user.id, (db) => mergeIntoFamily(db, user.id, id.data, body.data.intoFamilyId));
+  if (result === 'not_found') {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  if (result !== 'ok') {
+    res.status(409).json({
+      error: result === 'not_ready' ? 'Wait until the document is ready.' : 'This document already has versions of its own.',
+    });
+    return;
+  }
+  res.json({ document: await getDocument(user.id, id.data) });
+});
+
+documentsRouter.post('/documents/:id/keep-separate', async (req, res) => {
+  const user = userOf(req);
+  const id = z.string().uuid().safeParse(req.params.id);
+  if (!id.success) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  const updated = await withUser(user.id, async (db) => {
+    const { rowCount } = await db.query(
+      'update documents set likely_version_of = null, keep_separate = true where id = $1 and user_id = $2',
+      [id.data, user.id],
+    );
+    return (rowCount ?? 0) > 0;
+  });
+  if (!updated) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
 // Listing: one entry per document family (its current version, or the newest
 // version if none is current yet), with the family's version history.
 // ---------------------------------------------------------------------------
@@ -165,12 +219,20 @@ documentsRouter.get('/documents', async (req, res) => {
     const key = String(row.family_id);
     families.set(key, [...(families.get(key) ?? []), row]);
   }
+  const titleOf = (familyId: unknown) => {
+    const versions = families.get(String(familyId));
+    return (versions?.find((v) => v.is_current) ?? versions?.[0])?.title;
+  };
   const documents = [...families.values()].map((versions) => {
     const sorted = versions.sort((a, b) => Number(b.version) - Number(a.version));
     const current = sorted.find((v) => v.is_current);
     const newest = sorted[0]!;
+    const shown = current ?? newest;
+    const likelyTitle = shown.likely_version_of && sorted.length === 1 ? titleOf(shown.likely_version_of) : undefined;
     return {
-      ...toApi(current ?? newest),
+      ...toApi(shown),
+      // "This looks like a newer version of <title>": only while that document still exists.
+      likelyVersionOf: likelyTitle ? { familyId: shown.likely_version_of, title: likelyTitle } : null,
       // A newer upload that is still processing or failed, shown alongside the current one.
       pendingVersion: current && newest !== current ? toApi(newest) : null,
       versions: sorted.map((v) => ({
