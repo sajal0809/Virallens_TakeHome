@@ -62,8 +62,9 @@ Two Vercel projects from this one repo:
 
 1. **API project** — import the repo, set **Root Directory = `apps/api`** (Vercel detects Express).
    - Storage tab → **Create → Neon** (Postgres). This sets `DATABASE_URL` / `DATABASE_URL_UNPOOLED`.
-   - Storage tab → **Create → Blob** with access **Private**. This sets `BLOB_READ_WRITE_TOKEN`.
-   - Environment variables: `OPENAI_API_KEY`, `JWT_SECRET` (`openssl rand -base64 48`).
+   - Storage tab → **Create → Blob** with access **Private**, and tick "Add a read-write token env var". This sets `BLOB_READ_WRITE_TOKEN`.
+   - Environment variable: `OPENAI_API_KEY`. Optional: `JWT_SECRET` (`openssl rand -base64 48`); if unset,
+     the session key is derived from `DATABASE_URL`.
    - Optional: `OPENAI_CHAT_MODEL` (default `gpt-5.4-mini`), `OPENAI_EMBEDDING_MODEL` (default `text-embedding-3-small`).
 2. **Tables are created automatically** the first time the API touches the database (migrations are
    embedded in `apps/api/src/migrations.ts` and guarded by a Postgres advisory lock, so concurrent cold
@@ -75,7 +76,7 @@ Two Vercel projects from this one repo:
 Needs Node 20+ and Postgres 15+ with pgvector (or a free Neon database).
 ```bash
 npm install
-cp apps/api/.env.example apps/api/.env   # fill in DATABASE_URL, JWT_SECRET, OPENAI_API_KEY
+cp apps/api/.env.example apps/api/.env   # fill in DATABASE_URL and OPENAI_API_KEY
 npm run db:migrate
 npm run dev                              # API on :4000, web on http://localhost:3000
 ```
