@@ -145,9 +145,14 @@ and a note containing a prompt injection) are in `samples/`.
   partitioning when a single user has hundreds of thousands of chunks.
 - **Hybrid search.** Embeddings are weak on exact tokens (invoice numbers, "clause 14.2", "EUR 180").
   Full-text search catches those; RRF merges both without tuning weights.
-- **Synchronous ingestion.** Simpler than a queue, and the user sees "ready" the moment it's true. It fits
-  Vercel's 300 s limit for documents up to several hundred pages. A failed or interrupted ingestion is
-  shown with a Retry button; a stale "processing" state turns into "failed" after 10 minutes.
+- **Resumable ingestion instead of a queue.** A document is parsed and embedded inside the upload request,
+  in batches of ~10k tokens that are saved as each finishes. When the free tier's per-minute limit hits,
+  or a run nears Vercel's 300 s limit, indexing *pauses* (nothing is lost, nothing is searchable yet)
+  and the app resumes it automatically, showing "Indexed n of N sections". Measured live on a generated
+  **300-page, 700 KB data book (450 sections)**: parsing takes ~1 s; indexing ran at ~30 sections per
+  minute on Gemini's free tier, so ~15 minutes in total; afterwards a fact planted on page 217 was found
+  and cited in 1.7 s. A normal 10–30 page document is ready in seconds. Limits: 50 MB per file, ~4,000
+  sections (~6 M characters), scans 60 pages / 15 MB.
 - **Versions as families.** One logical document, many versions, exactly one current (enforced by a
   partial unique index). Old versions keep their metadata for history but lose their searchable text.
 - **Detect re-uploads, but let the user decide.** Uploading a new version with the plain Upload button is
@@ -219,8 +224,10 @@ and a note containing a prompt injection) are in `samples/`.
    reliable path, and it's on every document.
 7. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
    per-user quotas and rate limits before a public launch.
-8. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
-   retry, but they can't be processed until ingestion moves to a queue.
+8. **Free-tier indexing speed.** ~30 sections a minute means a 300-page report takes ~15 minutes, and
+   resuming relies on the page staying open (closing it leaves the document paused until it is opened
+   again or Retry is pressed). A paid embedding tier makes the same document take about a minute; a
+   background queue would remove the need to keep the page open.
 
 ## AI setup
 

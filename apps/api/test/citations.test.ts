@@ -131,6 +131,7 @@ describe('checkCitations', () => {
       ['Due in 30 days 【1】. Interest applies 【S2】.', 'Due in 30 days [1]. Interest applies [2].'],
       ['Due in 30 days[^1]. Interest applies (S2).', 'Due in 30 days[1]. Interest applies [2].'],
       ['Due in 30 days 【1†L3-L4】.', 'Due in 30 days [1] [2]'],
+      ['Due in 30 days [\u200bS1]. Interest applies [S2\u200b].', 'Due in 30 days [1]. Interest applies [2].'], // seen live
     ] as const) {
       const result = checkCitations(answer, quotes, sources);
       expect(result.citations.length, answer).toBeGreaterThan(0);

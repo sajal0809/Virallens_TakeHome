@@ -61,6 +61,8 @@ export function canonicalLabel(raw: string): string | null {
  */
 export function normalizeMarkers(text: string): string {
   return text
+    // Invisible characters models sometimes put inside markers ("[\u200bS1]").
+    .replace(/\[([\u200b-\u200d\ufeff\s]*)(S?\d+(?:\s*,\s*S?\d+)*)[\u200b-\u200d\ufeff\s]*\]/gi, '[$2]')
     .replace(/【\s*([^】]*?)\s*】/g, (_m, inner: string) => `[${inner.replace(/[†‡].*$/, '').trim()}]`)
     .replace(/\[\^\s*(S?\d+)\s*\]/gi, '[$1]')
     .replace(/\(\s*(S\d+(?:\s*,\s*S\d+)*)\s*\)/gi, '[$1]')
