@@ -72,3 +72,11 @@ Each entry: what it did, how it was caught, what changed.
     when retries run out. Caught by testing the deployed app with 12 simultaneous uploads.
     Fixed by mapping provider errors to clear 503/502 messages, defaulting to Flash-Lite
     (3x the free per-minute limit) and falling back to a second model on a 429.
+
+12. **A fix that introduced a new failure.** To handle free-tier rate limits I added "try the
+    second model on a 429". That path made a single attempt per model and re-threw anything
+    that wasn't a 429, so Gemini's common "model overloaded" **503** now failed immediately
+    instead of being retried. You hit it while testing with your resume ("The AI service
+    returned an error"). Caught by reading the production logs, which showed
+    `gemini completions failed (503)`. Fixed by treating 429, 5xx, timeouts and network errors
+    alike as retryable, with tests for the 503 fallback and the "both models overloaded" case.

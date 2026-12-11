@@ -102,4 +102,31 @@ describe('Gemini provider (selected when only GEMINI_API_KEY is set)', () => {
     await expect(answerQuestion('q?', [], [])).rejects.toThrow(/400/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('falls back to the second model when the first is overloaded (503)', async () => {
+    const answer = { status: 'answered', answer: 'x', citations: [] };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(503, { error: { message: 'The model is overloaded.' } }))
+      .mockResolvedValueOnce(json(200, { choices: [{ message: { content: JSON.stringify(answer) } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await answerQuestion('q?', [], [])).toEqual(answer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps retrying when both models are overloaded, then succeeds', async () => {
+    vi.useFakeTimers();
+    const answer = { status: 'answered', answer: 'x', citations: [] };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(503, {}))
+      .mockResolvedValueOnce(json(503, {}))
+      .mockResolvedValueOnce(json(503, {}))
+      .mockResolvedValueOnce(json(200, { choices: [{ message: { content: JSON.stringify(answer) } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = answerQuestion('q?', [], []);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(pending).resolves.toEqual(answer);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
 });

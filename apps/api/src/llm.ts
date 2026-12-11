@@ -83,6 +83,12 @@ async function postJson<T>(
   throw lastError instanceof Error ? lastError : new Error('Model request failed');
 }
 
+/** Rate limits, provider overload (5xx), timeouts and network failures are worth retrying. */
+function isRetryable(err: unknown): boolean {
+  if (err instanceof LlmError) return err.status === 429 || err.status >= 500;
+  return true;
+}
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -118,15 +124,16 @@ async function chat(body: {
     if (!fallback || fallback === config.chatModel) {
       res = await request(config.chatModel);
     } else {
-      // Free-tier quotas are per model: on a 429, switch models before waiting.
+      // Free-tier quotas are per model, and "overloaded" 503s are often per model too:
+      // on a retryable error, try the other model before waiting and retrying.
       try {
         res = await request(config.chatModel, 1);
       } catch (err) {
-        if (!(err instanceof LlmError && err.status === 429)) throw err;
+        if (!isRetryable(err)) throw err;
         try {
           res = await request(fallback, 1);
         } catch (err2) {
-          if (!(err2 instanceof LlmError && err2.status === 429)) throw err2;
+          if (!isRetryable(err2)) throw err2;
           res = await request(config.chatModel); // both busy: wait and retry as usual
         }
       }
