@@ -95,11 +95,16 @@ chatRouter.post('/chat', async (req, res) => {
     } else {
       let model = await answerQuestion(question, sources, context.history);
       let checked = checkCitations(model.answer, model.citations, sources);
+      if (checked.droppedCitations > 0) {
+        // Counts only (no document text, question or answer): why quotes were rejected.
+        console.log('citation check', { status: model.status, sources: sources.length, citations: checked.diagnostics });
+      }
       if (model.status !== 'not_found' && checked.citations.length === 0) {
         // Every quote failed verification: give the model one chance to quote exactly.
         // The repaired answer goes through the same verification below.
         model = await repairAnswer(question, sources, context.history, model);
         checked = checkCitations(model.answer, model.citations, sources);
+        console.log('citation check after repair', { status: model.status, citations: checked.diagnostics });
       }
 
       if (model.status === 'not_found') {

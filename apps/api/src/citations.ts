@@ -30,10 +30,41 @@ export interface VerifiedCitation {
   quote: string;
 }
 
+export interface CitationDiagnostic {
+  /** Did the citation name a source we actually sent? */
+  labelOk: boolean;
+  quoteChars: number;
+  /** Length of the longest leading part of the quote found in the source (normalised). */
+  matchedChars: number;
+  verified: boolean;
+}
+
 export interface CheckedAnswer {
   answer: string;
   citations: VerifiedCitation[];
   droppedCitations: number;
+  /** Counts only, never text: safe to log. */
+  diagnostics: CitationDiagnostic[];
+}
+
+/** Accepts "S2", "[S2]", "s2", "2", "Source 2", "source S2" -> "S2". */
+export function canonicalLabel(raw: string): string | null {
+  const m = raw.trim().match(/^\[?\s*(?:source\s*)?s?\s*(\d+)\s*\]?$/i);
+  return m ? `S${Number(m[1])}` : null;
+}
+
+/** How many leading characters of the (normalised) quote occur in the source. */
+function matchedPrefix(quote: string, content: string): number {
+  const q = normalize(quote);
+  const hay = normalize(content);
+  let lo = 0;
+  let hi = q.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (hay.includes(q.slice(0, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }
 
 /** Normalise for comparison: case, whitespace, quotes/dashes, table pipes, soft hyphens. */
@@ -109,11 +140,21 @@ export function checkCitations(
   const verified = new Map<string, { source: SourceChunk; quote: string }>();
   let dropped = 0;
 
+  const diagnostics: CitationDiagnostic[] = [];
   for (const c of modelCitations) {
-    const label = c.source.trim().replace(/^\[|\]$/g, '').toUpperCase();
+    const label = canonicalLabel(c.source) ?? c.source.trim().toUpperCase();
     const source = byLabel.get(label);
-    if (source && quoteAppearsIn(c.quote, source.content)) {
-      if (!verified.has(label)) verified.set(label, { source, quote: c.quote.trim() });
+    // Models sometimes repeat the label inside the quote ("[S2] Built ...").
+    const quote = c.quote.trim().replace(/^\[\s*S?\d+\s*\]\s*/i, '');
+    const ok = Boolean(source && quoteAppearsIn(quote, source.content));
+    diagnostics.push({
+      labelOk: Boolean(source),
+      quoteChars: quote.length,
+      matchedChars: source ? matchedPrefix(quote.split(/\.\.\.|…/)[0] ?? '', source.content) : 0,
+      verified: ok,
+    });
+    if (source && ok) {
+      if (!verified.has(label)) verified.set(label, { source, quote });
     } else {
       dropped++;
     }
@@ -121,8 +162,8 @@ export function checkCitations(
 
   const numbers = new Map<string, number>();
   const citations: VerifiedCitation[] = [];
-  const rewritten = answer.replace(/\[\s*(S\d+(?:\s*,\s*S\d+)*)\s*\]/gi, (_m, group: string) => {
-    const labels = group.split(',').map((l) => l.trim().toUpperCase());
+  const rewritten = answer.replace(/\[\s*(S?\d+(?:\s*,\s*S?\d+)*)\s*\]/gi, (_m, group: string) => {
+    const labels = group.split(',').map((l) => canonicalLabel(l) ?? l.trim().toUpperCase());
     const refs: number[] = [];
     for (const label of labels) {
       const hit = verified.get(label);
@@ -151,5 +192,6 @@ export function checkCitations(
     answer: rewritten.replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim(),
     citations,
     droppedCitations: dropped,
+    diagnostics,
   };
 }

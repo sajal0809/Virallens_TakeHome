@@ -105,6 +105,23 @@ describe('checkCitations', () => {
     expect(result.citations).toHaveLength(0);
   });
 
+  it('accepts the label formats models actually produce', () => {
+    for (const label of ['S2', '[S2]', 's2', '2', 'Source 2', 'source S2', ' [ S2 ] ']) {
+      const result = checkCitations('Late fees apply [2].', [{ source: label, quote: 'Late payments accrue interest' }], sources);
+      expect(result.citations.map((c) => c.chunkId), label).toEqual(['chunk-S2']);
+    }
+  });
+
+  it('strips a label repeated inside the quote, and reports diagnostics without text', () => {
+    const result = checkCitations('x [S1]', [{ source: 'S1', quote: '[S1] Payment is due within 30 days' }, { source: 'S9', quote: 'nope nope nope' }], sources);
+    expect(result.citations).toHaveLength(1);
+    expect(result.diagnostics).toEqual([
+      { labelOk: true, quoteChars: 29, matchedChars: 29, verified: true },
+      { labelOk: false, quoteChars: 14, matchedChars: 0, verified: false },
+    ]);
+    expect(JSON.stringify(result.diagnostics)).not.toMatch(/Payment|nope/);
+  });
+
   it('handles grouped markers like [S1, S2]', () => {
     const result = checkCitations(
       'Terms apply [S1, S2].',
