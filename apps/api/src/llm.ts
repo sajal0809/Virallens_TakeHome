@@ -225,6 +225,12 @@ function stripJsonFence(text: string | null): string | null {
 // ---------------------------------------------------------------------------
 
 export const EMBED_BATCH = 96;
+/**
+ * Characters per embedding request (~10k tokens). Free tiers limit tokens per
+ * minute (Gemini's is ~30k), so one 96-chunk request of long chunks could never
+ * succeed, however long it waited; several small ones fit inside each minute.
+ */
+export const EMBED_BATCH_CHARS = 40_000;
 
 /** `kind` matters for Gemini, which embeds queries and documents differently. */
 export async function embed(

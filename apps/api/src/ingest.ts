@@ -1,7 +1,7 @@
 import { chunkDocument, embeddingText, type Chunk } from './chunk.js';
 import type { AllowedMimeType } from './config.js';
 import { toVector, withUser } from './db.js';
-import { briefDocument, embed, EMBED_BATCH, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
+import { briefDocument, embed, EMBED_BATCH, EMBED_BATCH_CHARS, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
 import { parseDocument, parseOcrText, ScannedPdfError, UnreadableDocumentError } from './parse.js';
 import { readFileBytes } from './storage.js';
 import { contentOverlap, familyTitle, LIKELY_VERSION_OVERLAP, sameDocumentName, shingles } from './versions.js';
@@ -77,9 +77,8 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       return kept;
     });
     const todo = chunks.filter((c) => !done.has(c.index));
-    for (let i = 0; i < todo.length; i += EMBED_BATCH) {
+    for (const batch of embeddingBatches(todo, (c) => embeddingText(doc.title, c).length)) {
       if (Date.now() - started > START_NEW_BATCH_MS) throw new IngestPausedError(done.size, chunks.length);
-      const batch = todo.slice(i, i + EMBED_BATCH);
       let vectors: number[][];
       try {
         vectors = await embed(
@@ -212,6 +211,25 @@ export async function mergeIntoFamily(
   );
   await promoteVersion(db, documentId);
   return 'ok';
+}
+
+/** Consecutive groups of at most EMBED_BATCH items and EMBED_BATCH_CHARS characters. */
+export function embeddingBatches<T>(items: T[], length: (item: T) => number): T[][] {
+  const out: T[][] = [];
+  let current: T[] = [];
+  let chars = 0;
+  for (const item of items) {
+    const n = length(item);
+    if (current.length > 0 && (current.length >= EMBED_BATCH || chars + n > EMBED_BATCH_CHARS)) {
+      out.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(item);
+    chars += n;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
 }
 
 /** A scanned PDF: have the model read the page images (OCR), within size limits. */
