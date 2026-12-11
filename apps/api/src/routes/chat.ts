@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireUser, userOf } from '../auth.js';
 import { checkCitations, type SourceChunk } from '../citations.js';
 import { withUser } from '../db.js';
-import { answerQuestion, embed, standaloneQuery } from '../llm.js';
+import { answerQuestion, embed, repairAnswer, standaloneQuery } from '../llm.js';
 import { retrieve } from '../retrieve.js';
 
 export const chatRouter = Router();
@@ -93,8 +93,14 @@ chatRouter.post('/chat', async (req, res) => {
       status = 'not_found';
       content = "I couldn't find anything in your documents related to this question.";
     } else {
-      const model = await answerQuestion(question, sources, context.history);
-      const checked = checkCitations(model.answer, model.citations, sources);
+      let model = await answerQuestion(question, sources, context.history);
+      let checked = checkCitations(model.answer, model.citations, sources);
+      if (model.status !== 'not_found' && checked.citations.length === 0) {
+        // Every quote failed verification: give the model one chance to quote exactly.
+        // The repaired answer goes through the same verification below.
+        model = await repairAnswer(question, sources, context.history, model);
+        checked = checkCitations(model.answer, model.citations, sources);
+      }
 
       if (model.status === 'not_found') {
         status = 'not_found';

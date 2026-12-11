@@ -80,3 +80,13 @@ Each entry: what it did, how it was caught, what changed.
     returned an error"). Caught by reading the production logs, which showed
     `gemini completions failed (503)`. Fixed by treating 429, 5xx, timeouts and network errors
     alike as retryable, with tests for the 503 fallback and the "both models overloaded" case.
+
+13. **Correct answers rejected as "unverified".** You asked "what is Sajal doing?" about your
+    resume and got "I couldn't find an answer I can back up with an exact quote". Running the
+    real parser on the resume showed the text was extracted perfectly; the bug was in my quote
+    matcher. A word hyphenated across a line break ("payment-⏎driven") and decorative symbols
+    ("BuzzOnEarth ↗") made genuine verbatim quotes fail. Unit tests passed because the sample
+    documents had neither. Fixed by normalising line-break hyphens and decorative symbols on
+    both sides (numbers and words still must match exactly, with tests proving a changed number
+    is still rejected), tightening the quoting instruction, and adding one repair round that
+    tells the model which quotes failed. The repaired answer is verified the same way.

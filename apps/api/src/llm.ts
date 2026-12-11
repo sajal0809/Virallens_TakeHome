@@ -283,8 +283,10 @@ Rules:
 1. Use only facts stated in the sources. Never use outside knowledge, never guess, never fill gaps.
 2. Cite every factual sentence with source labels in square brackets, e.g. "The term is 24 months [S2]."
 3. For every source you cite, add a citation entry with a short quote copied EXACTLY, character for
-   character, from that source (one sentence or table row, under 40 words). Quotes are checked
-   automatically; paraphrased quotes are discarded.
+   character, from ONE line of that source (a sentence fragment or a whole table row, under 30 words).
+   Do not join lines, reorder words, fix typos or change punctuation; keep " | " in table rows.
+   Quotes are checked automatically; any quote not found verbatim is discarded. For a broad question,
+   cite several short exact quotes rather than one long one.
 4. If the sources do not contain the answer, set status "not_found" and say briefly what is missing.
    If they answer only part of the question, set status "partial", answer that part, and state what is missing.
 5. If sources disagree, say so and cite both. Prefer exact figures, dates and names from the sources.
@@ -347,6 +349,44 @@ export async function answerQuestion(
       {
         role: 'user',
         content: `${formatSources(sources)}\n\nQuestion: ${question}`,
+      },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: { name: 'grounded_answer', strict: true, schema: ANSWER_SCHEMA },
+    },
+    max_completion_tokens: 4000,
+  });
+  if (!raw) throw new Error('Empty response from model');
+  return JSON.parse(raw) as ModelAnswer;
+}
+
+/**
+ * One repair round: none of the model's quotes were found verbatim. Show it which
+ * quotes failed and ask once more for exact quotes (or not_found). The answer is
+ * still verified afterwards; this only reduces false alarms, it never bypasses the check.
+ */
+export async function repairAnswer(
+  question: string,
+  sources: SourceChunk[],
+  history: { role: 'user' | 'assistant'; content: string }[],
+  previous: ModelAnswer,
+): Promise<ModelAnswer> {
+  if (useFake) return previous;
+  const failed = previous.citations.map((c) => `- [${c.source}] "${c.quote}"`).join('\n') || '- (no citations given)';
+  const raw = await chat({
+    messages: [
+      { role: 'system', content: ANSWER_SYSTEM_PROMPT },
+      ...history.slice(-6),
+      { role: 'user', content: `${formatSources(sources)}\n\nQuestion: ${question}` },
+      { role: 'assistant', content: JSON.stringify(previous) },
+      {
+        role: 'user',
+        content:
+          'None of these quotes appear verbatim in the cited sources, so they were rejected:\n' +
+          failed +
+          '\n\nAnswer again. Every quote must be copied character for character from a single line of the ' +
+          'cited source. If the sources do not support an answer, set status "not_found".',
       },
     ],
     response_format: {

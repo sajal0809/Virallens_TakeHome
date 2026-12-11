@@ -35,6 +35,21 @@ describe('quoteAppearsIn', () => {
     expect(quoteAppearsIn('either party … The notice period', content)).toBe(false);
   });
 
+  it('matches words hyphenated across a line break, as in real resumes and reports', () => {
+    const resume = 'by building a Tizen .NET user app, payment-\ndriven enforcement services';
+    expect(quoteAppearsIn('a Tizen .NET user app, payment-driven enforcement services', resume)).toBe(true);
+  });
+
+  it('ignores decorative bullets and arrows but nothing that carries meaning', () => {
+    const resume = 'BuzzOnEarth ↗ | June 2023 – July 2023\n• Built a React.js platform for 5,000+ students';
+    expect(quoteAppearsIn('BuzzOnEarth | June 2023 - July 2023', resume)).toBe(true);
+    expect(quoteAppearsIn('Built a React.js platform for 5,000+ students', resume)).toBe(true);
+    // Still strict where it matters:
+    expect(quoteAppearsIn('Built a React.js platform for 6,000+ students', resume)).toBe(false);
+    expect(quoteAppearsIn('BuzzOnEarth | June 2022 - July 2023', resume)).toBe(false);
+    expect(quoteAppearsIn('payment driven enforcement', 'payment-\ndriven enforcement')).toBe(false);
+  });
+
   it('rejects trivially short quotes', () => {
     expect(quoteAppearsIn('the', content)).toBe(false);
   });

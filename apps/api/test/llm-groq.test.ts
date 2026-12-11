@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { answerQuestion } = await import('../src/llm.js');
+const { answerQuestion, repairAnswer } = await import('../src/llm.js');
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -64,5 +64,16 @@ describe('Groq answers first, Gemini as fallback', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(answerQuestion('q?', [], [])).rejects.toThrow(/gemini bad/);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('repair round tells the model exactly which quotes were rejected', async () => {
+    const fetchMock = vi.fn(async () => ok(answer));
+    vi.stubGlobal('fetch', fetchMock);
+    const previous = { status: 'answered' as const, answer: 'x [S1]', citations: [{ source: 'S1', quote: 'paraphrased words' }] };
+    await repairAnswer('What does he do?', [], [], previous);
+    const msgs = bodyOf(fetchMock.mock.calls[0]).messages as { role: string; content: string }[];
+    expect(msgs.at(-2)).toEqual({ role: 'assistant', content: JSON.stringify(previous) });
+    expect(msgs.at(-1)?.content).toContain('[S1] "paraphrased words"');
+    expect(msgs.at(-1)?.content).toContain('not_found');
   });
 });

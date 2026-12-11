@@ -45,7 +45,11 @@ export function normalize(text: string): string {
     .replace(/[“”„″]/g, '"')
     .replace(/[‐-―−]/g, '-')
     .replace(/\s*\|\s*/g, ' ')
+    // Decorative symbols (bullets, arrows, icons) carry no meaning a quote must preserve.
+    .replace(/[\p{So}\p{Sk}•·▪◦]/gu, ' ')
     .replace(/\s+/g, ' ')
+    // A word hyphenated across a line break ("payment-⏎driven") matches "payment-driven".
+    .replace(/(\p{L})- (?=\p{L})/gu, '$1-')
     .trim();
 }
 
