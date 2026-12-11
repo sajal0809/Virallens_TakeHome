@@ -5,9 +5,6 @@
  * OpenAI is mocked with a deterministic bag-of-words embedding.
  */
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -46,8 +43,8 @@ run('database behaviour', () => {
     await admin.query(`
       drop table if exists messages, conversations, chunks, documents, users, schema_migrations cascade;
       drop function if exists redact_messages_citing_document, app_user_id cascade;`);
-    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'db', 'migrations');
-    await admin.query(await readFile(path.join(dir, '001_init.sql'), 'utf8'));
+    const { runMigrations } = await import('../src/migrate.js');
+    await runMigrations(admin);
     await admin.query(
       `insert into users (id, email, password_hash) values ($1, 'a@x.test', 'x'), ($2, 'b@x.test', 'x')`,
       [alice, bob],

@@ -10,7 +10,7 @@ Answers must be grounded in the user's own documents, with citations they can ch
 - `apps/web`: Next.js (App Router) + Tailwind CSS v4, TypeScript. Proxies `/api/*` to the API.
 - `apps/api`: Express 5, TypeScript, ESM. Deployed to Vercel as zero-config Express
   (`src/index.ts` default-exports the app; `src/dev.ts` is the local server).
-- Postgres + pgvector on Neon. Migrations: `apps/api/db/migrations/*.sql`, applied by `npm run db:migrate`.
+- Postgres + pgvector on Neon. Migrations: `apps/api/src/migrations.ts`, auto-applied on first DB use (advisory lock) or via `npm run db:migrate`.
 - Private Vercel Blob for original files (local disk fallback in dev).
 - OpenAI for embeddings and answers, only through `apps/api/src/llm.ts`.
 
@@ -35,7 +35,7 @@ Answers must be grounded in the user's own documents, with citations they can ch
 ## Conventions
 - Strict TypeScript, no `any`. Validate every request body with zod.
 - Parsing, chunking and citation checking are pure functions with unit tests.
-- Schema change = new migration file. Never edit a migration that has been applied anywhere shared.
+- Schema change = new entry in `MIGRATIONS`. Never edit a migration that has been applied anywhere shared.
 - Secrets only via env vars; keep `.env.example` files up to date.
 - Integration tests need a Postgres role that is NOT a superuser (superusers bypass RLS).
 

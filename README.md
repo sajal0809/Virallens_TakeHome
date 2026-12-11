@@ -65,8 +65,9 @@ Two Vercel projects from this one repo:
    - Storage tab → **Create → Blob** with access **Private**. This sets `BLOB_READ_WRITE_TOKEN`.
    - Environment variables: `OPENAI_API_KEY`, `JWT_SECRET` (`openssl rand -base64 48`).
    - Optional: `OPENAI_CHAT_MODEL` (default `gpt-5.4-mini`), `OPENAI_EMBEDDING_MODEL` (default `text-embedding-3-small`).
-2. **Create the tables**: paste `apps/api/db/migrations/001_init.sql` into the Neon SQL editor and run it,
-   or `cd apps/api && npx vercel env pull .env && npm run db:migrate`.
+2. **Tables are created automatically** the first time the API touches the database (migrations are
+   embedded in `apps/api/src/migrations.ts` and guarded by a Postgres advisory lock, so concurrent cold
+   starts are safe). `npm run db:migrate` does the same thing by hand.
 3. **Web project** — import the same repo again, **Root Directory = `apps/web`**, env var
    `API_URL=https://<your-api-project>.vercel.app`. Open the web URL.
 
@@ -175,7 +176,7 @@ and a note containing a prompt injection) are in `samples/`.
 
 ```
 apps/api      Express API: auth, ingestion (parse/chunk/embed), retrieval, chat, citation checks
-  db/migrations   SQL schema, RLS policies, delete-redaction trigger
+  src/migrations.ts  SQL schema, RLS policies, delete-redaction trigger (auto-applied)
   test/           unit + Postgres integration tests
 apps/web      Next.js app: login, document library, chat with sources
 e2e/          Playwright end-to-end script

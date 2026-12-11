@@ -1,3 +1,15 @@
+// Schema migrations, embedded in code so the serverless bundle always contains them.
+// Applied automatically on first database use (see db.ts) and by `npm run db:migrate`.
+// Never edit an applied migration; append a new entry instead.
+export interface Migration {
+  name: string;
+  sql: string;
+}
+
+export const MIGRATIONS: Migration[] = [
+  {
+    name: '001_init.sql',
+    sql: String.raw`
 -- DocChat schema (Postgres + pgvector; targets Neon).
 --
 -- Privacy model, two layers:
@@ -149,3 +161,6 @@ $$;
 create trigger documents_redact_on_delete
   after delete on documents
   for each row execute function redact_messages_citing_document();
+`,
+  },
+];
