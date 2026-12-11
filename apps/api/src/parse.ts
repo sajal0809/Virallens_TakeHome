@@ -23,6 +23,48 @@ export interface ParsedDocument {
 
 export class UnreadableDocumentError extends Error {}
 
+/** A PDF made of page images (a scan or a photo) with no usable text layer. */
+export class ScannedPdfError extends UnreadableDocumentError {
+  constructor(public pageCount: number) {
+    super('No selectable text found. This looks like a scanned PDF.');
+  }
+}
+
+export const OCR_WARNING =
+  'This PDF is a scan, so its text was read from the page images by AI (OCR). Check important figures against the original.';
+
+/**
+ * Text that OCR transcribed, with "=== PAGE n ===" markers, as a parsed document.
+ * Page numbers come from the markers, so citations still point at the right page.
+ */
+export function parseOcrText(text: string, pageCount: number): ParsedDocument {
+  const pages = new Map<number, string[]>();
+  let current = 1;
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
+    const marker = raw.match(/^\s*=+\s*PAGE\s+(\d+)\s*=+\s*$/i);
+    if (marker) {
+      current = Math.min(Math.max(1, Number(marker[1])), Math.max(1, pageCount));
+      continue;
+    }
+    let line = raw.replace(/^#+\s+/, '').trim(); // models sometimes add Markdown headings
+    if (!line || /^\[no text\]$/i.test(line) || /^```/.test(line)) continue;
+    if (line.startsWith('|')) {
+      // Markdown table row: drop the |---|---| rule, keep cells as "a | b | c".
+      if (/^\|?[\s:|-]+\|?$/.test(line)) continue;
+      line = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim()).join(' | ');
+    }
+    pages.set(current, [...(pages.get(current) ?? []), line]);
+  }
+  if (pages.size === 0) throw new UnreadableDocumentError('No text could be read from this scanned PDF.');
+  return {
+    pages: [...pages.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([page, lines]) => ({ page, blocks: linesToBlocks(lines) })),
+    pageCount,
+    warnings: [OCR_WARNING],
+  };
+}
+
 export async function parseDocument(bytes: Uint8Array, mime: AllowedMimeType): Promise<ParsedDocument> {
   switch (mime) {
     case 'application/pdf':
@@ -198,11 +240,7 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
   if (emptyPages.length === pageLines.length) {
     // Fall back to pdf.js plain extraction once before giving up.
     const { text } = await extractText(pdf, { mergePages: true });
-    if (text.trim().length < 20) {
-      throw new UnreadableDocumentError(
-        'No selectable text found. This looks like a scanned PDF; OCR is not supported yet.',
-      );
-    }
+    if (text.trim().length < 20 * pageLines.length) throw new ScannedPdfError(pdf.numPages);
   }
   if (emptyPages.length > 0 && emptyPages.length < pageLines.length) {
     warnings.push(
@@ -212,6 +250,8 @@ async function parsePdf(bytes: Uint8Array): Promise<ParsedDocument> {
   }
 
   const cleaned = stripRepeatedLines(pageLines);
+  // A scan with a stamp or code on every page: once the repeated line is removed, nothing is left.
+  if (cleaned.every((lines) => lines.map((l) => l.text).join('').length < 20)) throw new ScannedPdfError(pdf.numPages);
   const isHeading = headingDetector(cleaned);
   return {
     pages: cleaned.map((lines, i) => ({

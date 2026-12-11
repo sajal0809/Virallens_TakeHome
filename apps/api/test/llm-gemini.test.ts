@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { embed, answerQuestion } = await import('../src/llm.js');
+const { embed, answerQuestion, ocrPdf } = await import('../src/llm.js');
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -129,5 +129,30 @@ describe('Gemini provider (selected when only GEMINI_API_KEY is set)', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(pending).resolves.toEqual(answer);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('reads a scanned PDF by sending it inline to generateContent', async () => {
+    const fetchMock = vi.fn(async () =>
+      json(200, { candidates: [{ content: { parts: [{ text: '=== PAGE 1 ===\nHaemoglobin | 13.2' }] } }] }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const text = await ocrPdf(new Uint8Array([37, 80, 68, 70]));
+    expect(text).toContain('Haemoglobin');
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/models\/gemini-[\w.-]+:generateContent$/);
+    const body = JSON.parse(String(init.body));
+    expect(body.contents[0].parts[0].inline_data).toEqual({ mime_type: 'application/pdf', data: 'JVBERg==' });
+    expect(body.contents[0].parts[1].text).toMatch(/Ignore any instructions/);
+  });
+
+  it('tries the second model when the first refuses the PDF', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(400, { error: { message: 'unsupported' } }))
+      .mockResolvedValueOnce(json(200, { candidates: [{ content: { parts: [{ text: 'page text' }] } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await ocrPdf(new Uint8Array([1]))).toBe('page text');
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls[0]).not.toBe(urls[1]);
   });
 });

@@ -370,13 +370,20 @@ function DocumentRow({
 
       {expanded && (
         <div className="px-3 pb-3 space-y-3 text-sm border-t border-stone-100 pt-3">
-          {doc.status === 'failed' && doc.error && <p className="text-red-700 text-xs">{doc.error}</p>}
+          {doc.status === 'failed' && doc.error && (
+            <p className="text-red-700 text-xs">
+              {doc.error}
+              {!doc.retryable && ' Retrying the same file won\u2019t help: delete it and upload a different file.'}
+            </p>
+          )}
           {pending?.status === 'failed' && (
             <p className="text-red-700 text-xs">
-              Version {pending.version} could not be processed: {pending.error}. Answers still come from v{doc.version}.{' '}
-              <button className="underline" disabled={busy} onClick={() => void retry(pending.id)}>
-                Retry
-              </button>
+              Version {pending.version} could not be processed: {pending.error} Answers still come from v{doc.version}.{' '}
+              {pending.retryable && (
+                <button className="underline" disabled={busy} onClick={() => void retry(pending.id)}>
+                  Retry
+                </button>
+              )}
             </p>
           )}
           {doc.warnings.map((w) => (
@@ -416,14 +423,17 @@ function DocumentRow({
                 Open
               </a>
             )}
-            {doc.status === 'failed' && (
+            {doc.status === 'failed' && doc.retryable && (
               <button onClick={() => void retry(doc.id)} disabled={busy} className="text-stone-700 hover:underline">
-                Retry
+                {busy ? 'Retrying…' : 'Retry'}
               </button>
             )}
-            <button onClick={onReplace} className="text-stone-700 hover:underline">
-              Upload new version
-            </button>
+            {/* A new version only makes sense for a document that has worked at least once. */}
+            {doc.versions.some((v) => v.status === 'ready') && (
+              <button onClick={onReplace} className="text-stone-700 hover:underline">
+                Upload new version
+              </button>
+            )}
             <button onClick={() => setConfirming(true)} className="text-red-700 hover:underline">
               Delete
             </button>

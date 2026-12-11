@@ -1,8 +1,8 @@
 import { chunkDocument, embeddingText, type Chunk } from './chunk.js';
 import type { AllowedMimeType } from './config.js';
 import { toVector, withUser } from './db.js';
-import { briefDocument, embed, LlmError } from './llm.js';
-import { parseDocument, UnreadableDocumentError } from './parse.js';
+import { briefDocument, embed, LlmError, OCR_MAX_BYTES, OCR_MAX_PAGES, ocrPdf } from './llm.js';
+import { parseDocument, parseOcrText, ScannedPdfError, UnreadableDocumentError } from './parse.js';
 import { readFileBytes } from './storage.js';
 import { contentOverlap, familyTitle, LIKELY_VERSION_OVERLAP, sameDocumentName, shingles } from './versions.js';
 
@@ -30,7 +30,9 @@ export async function ingestDocument(userId: string, documentId: string): Promis
 
   try {
     const bytes = await readFileBytes(doc.blob_pathname);
-    const parsed = await parseDocument(bytes, doc.mime_type);
+    const parsed = await parseDocument(bytes, doc.mime_type).catch((err: unknown) =>
+      err instanceof ScannedPdfError ? readScan(bytes, err.pageCount) : Promise.reject(err),
+    );
     const chunks = chunkDocument(parsed);
     if (chunks.length === 0) throw new UnreadableDocumentError('No text could be extracted from this file.');
     if (chunks.length > MAX_CHUNKS) {
@@ -55,7 +57,7 @@ export async function ingestDocument(userId: string, documentId: string): Promis
       await insertChunks(db, userId, documentId, chunks, vectors);
       await db.query(
         `update documents
-            set status = 'ready', error = null, page_count = $2, chunk_count = $3,
+            set status = 'ready', error = null, error_permanent = false, page_count = $2, chunk_count = $3,
                 summary = $4, suggested_questions = $5, warnings = $6, updated_at = now()
           where id = $1`,
         [
@@ -86,8 +88,8 @@ export async function ingestDocument(userId: string, documentId: string): Promis
     }
     await withUser(userId, (db) =>
       db.query(
-        `update documents set status = 'failed', error = $2, updated_at = now() where id = $1`,
-        [documentId, message],
+        `update documents set status = 'failed', error = $2, error_permanent = $3, updated_at = now() where id = $1`,
+        [documentId, message, err instanceof UnreadableDocumentError],
       ),
     );
   }
@@ -158,6 +160,20 @@ export async function mergeIntoFamily(
   );
   await promoteVersion(db, documentId);
   return 'ok';
+}
+
+/** A scanned PDF: have the model read the page images (OCR), within size limits. */
+async function readScan(bytes: Uint8Array, pageCount: number) {
+  if (bytes.byteLength > OCR_MAX_BYTES || pageCount > OCR_MAX_PAGES) {
+    throw new UnreadableDocumentError(
+      `This looks like a scanned PDF. Scans up to ${OCR_MAX_PAGES} pages and ${OCR_MAX_BYTES / 1024 / 1024} MB can be read; split it into smaller files.`,
+    );
+  }
+  const text = await ocrPdf(bytes);
+  if (text === null) {
+    throw new UnreadableDocumentError('No selectable text found. This looks like a scanned PDF, and reading scans (OCR) is not set up here.');
+  }
+  return parseOcrText(text, pageCount);
 }
 
 const COMPARE_CHUNKS = 60; // ~90K characters from the start of each document is plenty to compare

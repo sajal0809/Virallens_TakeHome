@@ -213,4 +213,12 @@ alter table documents alter column conversation_id set not null;
 create index documents_conversation_idx on documents (conversation_id, created_at desc);
 `,
   },
+  {
+    name: '005_permanent_errors.sql',
+    sql: String.raw`
+-- Failures that retrying can't fix (an unreadable or password-protected file):
+-- the app hides Retry for them. Earlier failures stay retryable.
+alter table documents add column error_permanent boolean not null default false;
+`,
+  },
 ];

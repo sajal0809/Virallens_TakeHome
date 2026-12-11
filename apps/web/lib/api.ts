@@ -25,6 +25,8 @@ export interface DocumentItem {
   sizeBytes: number;
   status: DocumentStatus;
   error: string | null;
+  /** Failed for a temporary reason (rate limit, timeout), so Retry can help. */
+  retryable: boolean;
   pageCount: number | null;
   chunkCount: number | null;
   summary: string | null;

@@ -19,7 +19,7 @@ can be renamed, and deleting a chat deletes its files.
 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | The model must attach a **verbatim quote** to every source it cites. The server checks each quote against the stored text and **drops any citation it can't find**. If no citation survives, the user sees "No verified answer" and the raw passages, never a confident-sounding guess. Citations show document, version and the **exact page the quote is on**, with a link that opens the original at that page. |
 | "My documents are private. Nobody else should ever see them, or anything taken from them." | Sign-in is **Google only**, so every account's email is verified by Google; nobody can register as someone else. Then two independent layers: every query filters by user, **and** Postgres Row Level Security is *forced* on every user table, scoped per transaction. A query that forgets its `WHERE` clause still returns nothing from another account (there's a test for exactly that). Files live in a **private** Blob store under a per-user prefix; upload tokens only allow that prefix. No document text is logged. |
 | "I often upload a newer version. I can't have answers coming from the old one." | "Upload new version" on any document. The new version is ingested completely first, then promoted in one transaction that also **deletes the old version's searchable text**. There is no moment when both versions, or a half-processed one, can be searched. Old chat answers that cited a replaced version are visibly marked **Outdated**. People don't always use that button, so a normal upload is checked too: a file whose **name** matches an existing document ("travel-policy-v2.pdf" vs "travel policy v1") gets a prompt *before* uploading, "looks like a newer version of travel policy v1: Replace it, or keep both?", and a file whose **text** mostly matches one (under any name) gets the same choice on the document once it's processed. |
-| "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. Scanned pages without a text layer are flagged instead of silently ignored. |
+| "My files are long PDFs full of tables, not neat text." | The PDF parser rebuilds lines from text positions and turns column gaps into `|` cell separators, so table rows stay rows. Running headers and footers ("Confidential – Page 3 of 40") are stripped. The chunker never splits a table row and **repeats the header row** when a table continues into a new chunk. Retrieval is hybrid (vectors + keyword search), so exact figures, codes and clause numbers are found. **Scanned PDFs** (page images, like most lab reports) are read by Gemini's vision model page by page, tables as rows, with a warning on the document that its text came from OCR. A scan mixed into a normal PDF is flagged per page instead of silently ignored. |
 | "Half my documents were written by other people. I don't always know what's in them." | Every upload gets a short **"What's in it"** overview and suggested questions. Document text is treated as untrusted data. If a document contains text that tries to instruct an AI ("ignore previous instructions…"), the app flags it, and the answering prompt never follows it. |
 | "When I delete something, I expect it to be gone." | Deleting a chat deletes **its files** the same way. Deleting a document removes **all versions**, all chunks and embeddings, and the stored files. Chat answers that quoted the document are **redacted** by a database trigger. The file deletion runs *inside* the database transaction, so if storage fails, nothing is deleted and the user can retry, rather than being told "deleted" while a copy remains. |
 
@@ -164,8 +164,11 @@ and a note containing a prompt injection) are in `samples/`.
 
 ## What I chose not to build (and why)
 
-- **OCR for scanned PDFs.** It needs a separate service and has real cost and accuracy trade-offs. Scanned
-  pages are detected and reported clearly instead of producing silent gaps.
+- **OCR for mixed PDFs, and a dedicated OCR engine.** Fully scanned PDFs (up to 60 pages / 15 MB) are
+  read by the same Gemini model the app already uses, so there's no extra service. Scanned pages inside an
+  otherwise digital PDF are only flagged, and with `OPENAI_API_KEY` instead of Gemini scans are rejected
+  with a clear message. A dedicated OCR service (Document AI, Textract) would be more predictable on
+  large or low-quality scans.
 - **Background job queue.** Not needed at this scale (see synchronous ingestion). It's the first thing to
   add for 1,000-page files or bulk uploads.
 - **Streaming answers.** Answers are verified *after* generation; streaming unverified text and then
@@ -203,13 +206,16 @@ and a note containing a prompt injection) are in `samples/`.
 4. **Prompt injection.** Delimiting, flagging and instructions reduce it, but no prompt fully prevents a
    crafted document from influencing an answer. Verification limits the damage (it can't invent a quote),
    but the model could still misrepresent real text.
-5. **A re-upload that isn't recognised.** If a new version has a different name *and* was rewritten
+5. **OCR mistakes.** Quote verification checks quotes against the *transcribed* text, not the image, so a
+   misread digit in a scan (8 for 3, a dropped decimal point) would pass. Scanned documents carry a
+   visible "text was read by AI (OCR), check important figures" warning for that reason.
+6. **A re-upload that isn't recognised.** If a new version has a different name *and* was rewritten
    heavily (under half its 5-word phrases shared), it's treated as a separate document and both are
    searched; the answer then shows both sources with their upload dates. "Upload new version" is the
    reliable path, and it's on every document.
-6. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
+7. **Cost and abuse.** Anyone can sign up and upload 50 MB files that trigger embedding calls. Needs
    per-user quotas and rate limits before a public launch.
-7. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
+8. **Serverless limits.** Very large documents can hit the 300 s function limit. They fail visibly with a
    retry, but they can't be processed until ingestion moves to a queue.
 
 ## AI setup

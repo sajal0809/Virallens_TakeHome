@@ -20,7 +20,7 @@ const DOCUMENT_COLUMNS = `
        then 'Processing was interrupted. Retry or delete this upload.' else error end as error,
   case when status = 'processing' and updated_at < now() - interval '${STALE_PROCESSING_MINUTES} minutes'
        then 'failed' else status end as display_status,
-  page_count, chunk_count, summary, suggested_questions, warnings, likely_version_of, created_at`;
+  page_count, chunk_count, summary, suggested_questions, warnings, likely_version_of, error_permanent, created_at`;
 
 // ---------------------------------------------------------------------------
 // Upload step 1: a short-lived token that only permits uploading into the
@@ -363,6 +363,8 @@ function toApi(row: Record<string, unknown>) {
     sizeBytes: Number(row.size_bytes),
     status: row.display_status,
     error: row.error,
+    /** Retry can only help with temporary failures (rate limits, timeouts), not an unreadable file. */
+    retryable: row.display_status === 'failed' && !(row.error_permanent && row.status === 'failed'),
     pageCount: row.page_count,
     chunkCount: row.chunk_count,
     summary: row.summary,
