@@ -324,7 +324,6 @@ function AnswerView({ message, documents }: { message: Message; documents: Docum
 }
 
 function SourceCard({ citation: c, highlighted, onClick }: { citation: Citation; highlighted: boolean; onClick?: () => void }) {
-  const fileUrl = `/api/documents/${c.documentId}/file${c.page ? `#page=${c.page}` : ''}`;
   return (
     <div
       onClick={onClick}
@@ -332,7 +331,7 @@ function SourceCard({ citation: c, highlighted, onClick }: { citation: Citation;
         highlighted ? 'border-accent ring-2 ring-accent-soft' : 'border-stone-200'
       } ${onClick ? 'cursor-pointer' : ''}`}
     >
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center gap-3">
         <div className="flex items-center gap-2 min-w-0">
           {c.kind === 'quote' && (
             <span className="shrink-0 text-[11px] font-semibold rounded bg-accent-soft text-teal-900 px-1.5">{c.n}</span>
@@ -343,15 +342,6 @@ function SourceCard({ citation: c, highlighted, onClick }: { citation: Citation;
             {c.page ? ` · page ${c.page}` : c.section ? ` · ${c.section}` : ''}
           </span>
         </div>
-        <a
-          href={fileUrl}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="shrink-0 text-xs text-accent hover:underline"
-        >
-          Open{c.page ? ` page ${c.page}` : ''} ↗
-        </a>
       </div>
       <blockquote className="mt-2 border-l-2 border-stone-300 pl-3 text-stone-700 whitespace-pre-line font-serif">
         {c.kind === 'quote' ? `“${c.text}”` : c.text}

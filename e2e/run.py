@@ -73,8 +73,12 @@ with sync_playwright() as p:
     page.screenshot(path=shots+'05-warning.png')
 
     # Capture a document id for the cross-user test
-    doc_href = page.locator('main a:has-text("Open page")').first.get_attribute('href')
-    doc_path = doc_href.split('#')[0]
+    def file_paths():
+        chat = page.request.get(BASE + '/api/conversations').json()['conversations'][0]['id']
+        docs = page.request.get(BASE + '/api/documents?conversationId=' + chat).json()['documents']
+        return {d['title']: '/api/documents/%s/file' % d['id'] for d in docs}
+    check('answers show no file links', page.locator('main a[href*="/api/documents/"]').count() == 0)
+    doc_path = file_paths()['acme freight msa']
 
     # Delete the annual report -> its answer is redacted
     rep = page.locator('aside li', has_text='northwind annual report').first
@@ -111,7 +115,7 @@ with sync_playwright() as p:
     page.screenshot(path=shots+'07-two-chats.png')
 
     # Deleting a chat deletes its files
-    msa_href = page.locator('main a[href*="/api/documents/"]').last.get_attribute('href')
+    msa_href = file_paths()['acme freight msa']
     row = page.locator('aside li.group', has_text='Acme contract').first
     row.hover(); row.locator('[aria-label^="Delete chat"]').click()
     row.locator('button:has-text("Delete chat")').click()
