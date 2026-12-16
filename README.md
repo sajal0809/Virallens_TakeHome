@@ -4,7 +4,7 @@ Sign up, upload contracts, policies, manuals or reports (PDF, Word, text, Markdo
 questions in plain language. Every answer quotes the exact passage and page it came from. If the
 answer isn't in your documents, the app says so instead of guessing.
 
-**Live app:** https://virallens-docchat-hazel.vercel.app · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · Groq + Gemini (or OpenAI)
+**Live app:** https://docchat-hazel.vercel.app (the old address https://virallens-docchat-hazel.vercel.app forwards here) · **Stack:** Next.js + Tailwind · Express · Postgres/pgvector (Neon) · Vercel Blob · Groq + Gemini (or OpenAI)
 
 > **The live demo runs entirely on free tiers** (see [Limits of the free demo](#limits-of-the-free-demo)).
 > If you see *"The AI service is at its rate limit, try again in a minute"*, that is a free quota, not
